@@ -27,8 +27,9 @@
 
 ## 当前环境
 
-- 操作系统：macOS，Apple Silicon
-- Python：3.15.2（官方要求 Python 3.10 及以上）
+- 团队开发环境：macOS（Apple Silicon）与 Windows 10/11
+- Python：官方要求 3.10 及以上；团队正式开发时建议统一锁定 Python 3.12
+- 当前 macOS 开发环境：Python 3.15.2，已通过基础连通性验证
 - 项目管理：Git + 私有 GitHub 仓库
 - 代码编辑器：Visual Studio Code
 - 实验记录：SwanLab
@@ -37,6 +38,96 @@
 
 官方说明基础任务可以使用普通 CPU，并可能提供预提取特征。是否需要在本地
 使用深度学习框架，以官方数据包的依赖说明为准。
+
+## Windows 兼容性
+
+模型的前向传播、反向传播和推理在 PyTRiO 云端执行，因此 Windows 成员的
+电脑没有 NVIDIA GPU，也不会影响远端模型训练。
+
+需要保证兼容的是 Windows 成员本地运行的部分：
+
+- PyTRiO 和 SwanLab 的 Python SDK
+- 数据读取与特征处理
+- Harness 状态机与工具调用
+- 单元测试、日志处理和文件读写
+- 最终 Docker/Linux 提交镜像
+
+### 推荐方案：Windows + WSL2
+
+正式开发推荐 Windows 成员使用 WSL2 和 Ubuntu。它能提供接近比赛 Linux
+评测环境的 shell、文件路径和 Python 行为，也方便后续使用 Docker。
+
+在管理员 PowerShell 中安装 WSL：
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+安装完成并重启后，从开始菜单打开 Ubuntu，然后执行：
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip git
+```
+
+建议把代码放在 WSL 的 Linux 文件系统中，例如：
+
+```text
+~/projects/zhixun-engine
+```
+
+不要把项目放在 `/mnt/c` 下进行大量训练和文件读写，否则可能明显变慢。
+
+在 VS Code 中安装 **WSL** 扩展，执行 `WSL: Connect to WSL`，再打开 Linux
+文件系统中的项目。
+
+### 备选方案：Windows 原生环境
+
+如果暂时不安装 WSL，也可以直接在 Windows PowerShell 中开发。先打开
+PowerShell，进入项目目录：
+
+```powershell
+cd path\to\智训引擎
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+```
+
+确认解释器：
+
+```powershell
+python --version
+where.exe python
+```
+
+路径中应包含 `.venv\Scripts\python.exe`。在 VS Code 中选择：
+
+```text
+.venv\Scripts\python.exe
+```
+
+如果 PowerShell 不允许激活脚本，可以只对当前终端临时放行：
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+Windows 原生环境可以调用 PyTRiO 远端训练，但正式提交前仍必须在 Linux
+容器中完成端到端验证。
+
+### 跨平台开发规则
+
+为了避免 macOS、Windows 和 Linux 之间出现隐藏差异，所有成员必须遵守：
+
+- Python 路径使用 `pathlib.Path`，不要写死 `/` 或 `\`。
+- 核心入口使用 Python 模块或跨平台 CLI，不要把业务逻辑只写在 shell 脚本中。
+- 不依赖 `source`、`bash`、`chmod`、符号链接或 POSIX 信号实现核心功能。
+- 文件名区分大小写，不使用 Windows 专属字符。
+- 文本文件统一使用 UTF-8；Git 统一管理换行符。
+- 第三方依赖必须写入项目依赖文件并锁定版本。
+- 提交前由至少一名不同操作系统的成员运行测试，或者统一在 WSL/Linux
+  容器中运行测试。
+- 最终运行结果以 Linux 容器和组委会评测环境为准，不以某位成员的电脑为准。
 
 ## 系统架构
 
@@ -91,6 +182,8 @@ cd 智训引擎
 
 ### 2. 创建虚拟环境
 
+macOS、Linux 或 WSL：
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -105,6 +198,18 @@ python --version
 ```
 
 路径中应该包含 `智训引擎/.venv`。
+
+Windows PowerShell 原生环境：
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python --version
+where.exe python
+```
+
+路径中应该包含 `.venv\Scripts\python.exe`。
 
 ### 3. 安装当前平台依赖
 
@@ -242,7 +347,7 @@ git push -u origin HEAD
 - 官方数据和评测接口尚未就绪，因此算法代码暂不锁定。
 - 正式提交镜像格式、CPU/内存限制和启动命令尚未公布。
 - PyTRiO 校选赛阶段没有官方额度，获取账号后不要随意提交训练任务。
-- 本地 macOS 环境只用于开发；正式评测使用组委会统一环境。
+- macOS 或 Windows 本地环境只用于开发；正式评测使用组委会统一 Linux 环境。
 
 ## 相关平台
 
