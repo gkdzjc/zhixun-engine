@@ -1,0 +1,14 @@
+.venv/
+.env
+.env.*
+data/
+models/
+checkpoints/
+outputs/
+swanlog/
+*.log
+__pycache__/
+*.py[cod]
+.DS_Store
+.vscode/
+.idea/
