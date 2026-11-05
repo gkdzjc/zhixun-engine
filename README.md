@@ -87,7 +87,7 @@ sudo apt install -y python3 python3-venv python3-pip git
 PowerShell，进入项目目录：
 
 ```powershell
-cd path\to\智训引擎
+cd zhixun-engine
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -199,7 +199,7 @@ which python
 python --version
 ```
 
-路径中应该包含 `智训引擎/.venv`。
+路径中应该包含 `zhixun-engine/.venv`。
 
 Windows PowerShell 原生环境：
 
