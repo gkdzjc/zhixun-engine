@@ -178,8 +178,8 @@ flowchart LR
 仓库建立 GitHub 远程地址后，团队成员使用：
 
 ```bash
-git clone <私有仓库地址>
-cd 智训引擎
+git clone https://github.com/gkdzjc/zhixun-engine.git
+cd zhixun-engine
 ```
 
 ### 2. 创建虚拟环境
