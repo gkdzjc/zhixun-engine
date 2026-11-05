@@ -25,24 +25,23 @@
 本地程序负责数据处理、训练控制、评估和上线决策；PyTRiO 负责执行远端
 计算；SwanLab 负责保存实验过程。三者是配合关系。
 
-## 当前环境
+## 开发环境基线
 
-- 团队开发环境：macOS（Apple Silicon）与 Windows 10/11
 - Python：官方要求 3.10 及以上；团队正式开发时建议统一锁定 Python 3.12
-- 当前 macOS 开发环境：Python 3.15.2，已通过基础连通性验证
 - 项目管理：Git + 私有 GitHub 仓库
 - 代码编辑器：Visual Studio Code
 - 实验记录：SwanLab
 - 远端训练与推理：PyTRiO
-- 本机 GPU：无
+- 支持 macOS、Windows 原生环境和 Windows + WSL2 开发
+- 不要求成员本地拥有 NVIDIA GPU
 
 官方说明基础任务可以使用普通 CPU，并可能提供预提取特征。是否需要在本地
 使用深度学习框架，以官方数据包的依赖说明为准。
 
 ## Windows 兼容性
 
-模型的前向传播、反向传播和推理在 PyTRiO 云端执行，因此 Windows 成员的
-电脑没有 NVIDIA GPU，也不会影响远端模型训练。
+模型的前向传播、反向传播和推理在 PyTRiO 云端执行，因此开发和运行 Harness
+不要求本地拥有 NVIDIA GPU。
 
 需要保证兼容的是 Windows 成员本地运行的部分：
 
@@ -216,7 +215,7 @@ where.exe python
 
 ### 3. 安装当前平台依赖
 
-依赖清单将在官方数据包发布后锁定。当前环境已使用：
+开发阶段的基础依赖为：
 
 ```bash
 python -m pip install swanlab pytrio jupyterlab ipykernel
@@ -239,7 +238,7 @@ PyTRiO：
 trio login
 ```
 
-API Key 只能保存在本机，禁止提交、截图或发送给他人。
+API Key 只能保存在本地开发环境，禁止提交、截图或发送给他人。
 
 ### 5. 验证环境
 
