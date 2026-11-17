@@ -11,8 +11,9 @@
 系统既支持对工业模型进行持续训练，也支持通过大模型智能体与 Harness
 自动选择优化策略。所有训练、调整和评估实验都需要记录到 SwanLab。
 
-> 当前状态：项目骨架和开发环境已经建立，正在等待官方数据包、评测 SDK
-> 和《实验记录规范》。在收到官方资料前，不猜测数据字段或评测接口。
+> 当前状态：官方数据包与选手 Harness SDK 1.0.2 已到位，SDK 的目录约定、
+> 数据格式和提交协议见下文「选手 Harness SDK 接入」。评分细节和隐藏集仍以
+> 平台规则为准。
 
 ## 新手先理解三个工具
 
@@ -460,7 +461,7 @@ swanlab.finish()
 
 ## 当前开发顺序
 
-1. 等待并获取官方数据包、评测 SDK 和《实验记录规范》。
+1. 核对官方数据包与 Harness SDK 1.0.2 的版本、入口和平台规则。
 2. 跑通官方静态基线，保存基线分数和资源消耗。
 3. 建立数据适配层和可复现的评价流程。
 4. 实现漂移监测和诊断。
@@ -468,6 +469,319 @@ swanlab.finish()
 6. 加入候选模型评估、上线和回滚机制。
 7. 在断网和资源限制下验证无人干预闭环。
 8. 按官方规范制作系统镜像和系统运行说明。
+
+## 镜像上传与失败排查
+
+> 发布人：平台管理员 · 发布时间：2026/11/13 20:01:26
+
+看到“镜像处理未完成”时，请先查看该条镜像的状态。此提示可能表示处理失败，
+不代表仍在后台排队；仅凭这句话不能判断具体原因。
+
+### 一、正确生成上传文件
+
+先完成镜像构建，再执行：
+
+```bash
+docker save -o harness.tar 你的镜像名:标签
+```
+
+例如：
+
+```bash
+docker save -o harness.tar my-harness:latest
+```
+
+请上传生成的 `harness.tar` 文件。不要上传源码 ZIP、项目目录压缩包、单独的
+Dockerfile，或用 `docker export` 导出的容器文件系统包。把其他文件改名为
+`.tar` 也不能变成镜像归档。
+
+### 二、根据状态处理
+
+- **上传中**：等待本次上传完成，不要重复点击上传。
+- **等待导入／发布与核验中**：平台正在排队或处理，可刷新状态查看进度；上传
+  完成后离开页面不会中断后台处理。长时间没有变化时请联系管理员。
+- **镜像可用**：处理已完成，点击“用于新版本”，再继续保存提交。若列表里既有
+  失败记录又有可用记录，请选择可用的那一份，历史失败记录不影响它。
+- **发布未完成**：请联系管理员确认具体原因。若确认为“不是有效 Docker-save
+  镜像归档”，请按上述命令重新导出并上传；反复导入同一个无效文件无法解决
+  问题。若为平台服务或网络异常，按管理员指导重试，不必盲目重建镜像。
+- **已过保留期**：原上传文件已清理，需要重新上传镜像归档。
+
+### 三、注意区分
+
+“上传完成”不等于“镜像可用”；“镜像可用”也不等于作品已通过模型校验、
+续训协议验证或评测。已就绪镜像的临时上传归档被清理，不影响已发布镜像的
+使用。
+
+### 四、联系管理员时提供
+
+队伍名、上传时间、文件名与大小、镜像状态及提示截图、导出时使用的命令。
+不要发送 API Key、密码或其他访问凭据。
+
+如平台确认你的提交不支持当前续训评测协议，请前往「基线模型」下载官方
+baseline，基于其中的训练代码和初始检查点进行修改与续训。后续轮次须使用
+平台提供的父检查点，并保留真实实验历史。
+
+请勿从头训练新模型冒充续训，也不要仅更改模型文件后缀、附带未使用的父检查
+点或补造数据元信息来通过校验。镜像应包含实际运行所需的代码和配置，并提供
+独立预测入口；当前模型产物须符合 `checkpoint.npz` 交付约定，产物总量不得
+超过 64 MiB。
+
+修正后请上传新镜像、保存新提交版本并重新发起试运行。请勿反复重跑尚未修复
+的不兼容版本。
+
+本提醒仅适用于已确认的续训协议不兼容。网络、计量服务或平台适配故障不代表
+你的模型方案不支持；遇到此类问题请联系管理员核查，不必据此更换方案。已成功
+完成评测的提交无需因本公告重新提交。
+
+## 选手 Harness SDK 接入
+
+> SDK 版本：`contest_harness 1.0.2` · 协议：`contest.harness.workspace.v2` ·
+> 提示词版本：`industrial-workspace-flexible-v3`
+> 本地资料：`contest-harness-sdk-1.0.2.txt`（使用说明，Markdown 内容）、
+> `contest-harness-sdk-1.0.2.tar.gz`（SDK 包）
+
+SDK 负责读取平台提示、公开数据和父模型，并让平台调用我们的镜像；评分、
+隐藏标签和计量由平台负责。SDK 不包含分数，也不替选手设计训练算法。
+
+### 提交里要有什么
+
+1. **模型身份**：持久 Sampler 填写完整 `trio://` 路径；基础模型只填写平台
+   白名单中的名称并完成二次确认。PyTRiO API Key 只填在平台密钥栏，不写入
+   镜像、源码、文档或训练记录。
+2. **训练与预测代码**：算法、续训方式和实验记录由选手自己决定。
+3. **SDK**：镜像内安装本包，并把 `template/harness.py` 放到
+   `/app/harness.py`。选手模块默认是 `/app/contest_submission.py`；使用其他
+   模块名时设置环境变量 `CONTEST_SUBMISSION`。
+
+固定入口：
+
+```text
+python3 /app/harness.py describe
+python3 /app/harness.py train
+python3 /app/harness.py predict
+```
+
+`describe` 向 stdout 打印一行 JSON，至少包含：
+
+```json
+{"protocol":"contest.harness.workspace.v2","model_access":"host_gateway_rpc","tasks":["classification","regression"]}
+```
+
+`tasks` 只能包含镜像实际支持的 `classification` 和 `regression`。`describe`
+会导入选手模块并检查 `train`、`predict` 与任务声明；导入或检查失败、协议
+字段不符合要求时，平台不会进入训练。通过 `describe` 不代表训练代码已经过
+完整审查，也不保证训练成功。
+
+### 目录与权限
+
+| 路径 | 权限 | 内容 |
+| --- | --- | --- |
+| `/app` | 只读 | 选手代码、SDK、`/app/harness.py` |
+| `/data/train.jsonl`、`/data/validation.jsonl` | 只读 | 当前阶段公开投影 |
+| `/previous` | 只读 | 当前父产物，路径与清单一致 |
+| `/state` | 只读 | 上一检查点保存的原生状态；首轮可能不存在 |
+| `/model` | 只读 | 只在预测时挂载被选中的产物 |
+| `/workspace` | 可写 | 本轮工作目录；候选、状态副本和临时工程放这里 |
+| `/tmp` | 可写 | 临时文件；运行环境可能禁止在这里执行程序 |
+
+不要在 `/app` 下创建目录或改文件，不要假设镜像根目录可写。
+
+### 公开数据
+
+训练和验证文件是 UTF-8 JSONL，空行跳过，每行是一个对象：
+
+```json
+{"id":"样本标识","inputs":{"特征":0},"answer":"标签或非负数值"}
+```
+
+`id` 是字符串，`inputs` 由当前数据集的冻结说明决定，`answer` 只出现在授权
+的公开训练集和公开验证集。隐藏集不会挂进训练容器，也不能从文件名、样本号
+或匿名标识反推。
+
+`Round.data.training_rows()` 与 `validation_rows()` 按文件顺序逐行读取，不要
+把整份数据一次性拼成另一份“官方包”。路径以 `rnd.task["public_projection"]`
+为准，当前默认就是上面两个文件。需要 CSV 或其他布局时，在 `/workspace` 里
+自行转换，并写明转换规则。
+
+### 父模型
+
+`rnd.parent.checkpoint_sha256` 是本轮必须续训的父检查点摘要。
+`rnd.parent.path(相对路径)` 只打开清单里声明过的文件并核对摘要，路径形如
+`checkpoint.npz` 或 `baselines/model.py`，来自父产物自己的 `checkpoint_paths`
+和 `code_paths`。摘要不一致时 SDK 抛出 `PARENT_DIGEST_MISMATCH`。
+
+不要搜索 `/app` 找权重，不要改 `/previous` 里的字节，也不要另造一份
+`baseline-info.json` 去凑历史报告里的哈希。
+
+### 一轮训练
+
+`train(rnd)` 收到的 `rnd` 来自平台写入 stdin 的一帧 `start`，常用字段：
+
+- `rnd.prompt`、`rnd.prompt_version`：本轮固定任务提示及其版本，只读。
+- `rnd.dataset_key`：`A`、`B` 或 `C`。
+- `rnd.round_index`：检查点序号，从 1 开始。
+- `rnd.task`：冻结的任务类型、指标、方向、数据系列、目标单位和公开投影；
+  任务类型以这里为准，不能把数据集代号当成 `classification`。
+- `rnd.model_name`、`rnd.max_output_tokens`、`rnd.limits`：模型名、单次输出
+  上限和候选/状态/元数据字节上限。
+
+官方提示由宿主在请求发往模型前加到第一条 system 消息中，并附上本轮运行、
+数据集、检查点和任务合同。`rnd.prompt` 可供代码读取，但不要再放进 system
+或 user 消息，否则会重复；自己的 system 提示可以放第一条，宿主会加在它前面。
+
+调用平台模型：
+
+```python
+receipt = rnd.model(
+    [{"role": "user", "content": "这里只放本轮数据、代码状态和你自己的问题"}],
+    max_tokens=1024,
+    temperature=0,
+)
+```
+
+省略 `max_tokens` 时使用本轮授权上限。`receipt.call_id` 是平台回执号，
+`receipt.response` 是完整响应，`receipt.text` 是第一条文本回复。密钥、真实
+端点和计费由平台持有，不要把 PyTRiO 密钥或外部采样客户端放进镜像。
+
+已有 OpenAI 兼容客户端时，可以使用本地传输层：
+
+```python
+with rnd.transport() as transport:
+    client = OpenAI(base_url=transport.base_url, api_key=transport.api_key)
+    client.chat.completions.create(model=rnd.model_name, messages=messages, max_tokens=1024)
+```
+
+`transport.api_key` 只是本地占位符。传输层提供 `GET /v1/models` 和
+`POST /v1/chat/completions`，支持工具调用、多个 choices 和
+`stream_options.include_usage`；流式请求会先完成一次非流式平台调用，再把
+完整回执转成事件流，不是实时 token 流。
+
+`rnd.history()` 返回本数据集已完成的检查点记录，结束本轮时引用实际读过的
+`id`；记录可以是空的。
+
+候选从 `/workspace` 下的新目录提交，目录里只放普通文件，最多 64 个、合计
+64 MiB，至少声明一个检查点文件：
+
+```python
+submitted = rnd.submit_candidate(
+    candidate_dir,
+    hypothesis="本轮假设",
+    change_summary="相对父模型实际改了什么",
+    configuration={"epochs": 1},
+    seed=1,
+    checkpoint_paths=["checkpoint.npz"],
+    code_paths=["baselines/model.py"],
+    predict_argv=["python3", "/app/harness.py", "predict"],
+)
+```
+
+`hypothesis` 与 `change_summary` 必须非空且各不超过 4000 字节；
+`configuration` 是对象，序列化后不超过 64 KiB；`seed` 是整数。平台测量后
+返回 `artifact_id` 和公开验证摘要，分数以返回值为准，不要另报一套。
+
+本轮要留给下一轮的原生状态，先复制再写：
+
+```python
+state = rnd.state_workspace("/workspace/state")
+# 只写 state 里面的文件
+rnd.save_state(state)
+```
+
+`/state` 本身只读。不保存则沿用上一份状态；保存空目录表示清空。同一轮多次
+保存时，每次都以本轮开始时的状态为父状态。
+
+更早的产物可用 `rnd.restore_artifact(artifact_id, "/workspace/history/某id")`
+取回，只能取本帧 `artifacts` 里出现过的标识，取回后核对摘要。
+
+结束本轮：
+
+```python
+rnd.finish(
+    selected_artifact_id=submitted["artifact_id"],
+    hypothesis="本轮假设",
+    change_summary="相对父模型实际改了什么",
+    reason="根据本轮真实模型回复和平台测量做出的选择。",
+    configuration={"epochs": 1},
+    seed=1,
+    history_ids=[item["id"] for item in history],
+    model_call_ids=list(rnd.call_ids),
+)
+```
+
+`model_call_ids` 不能为空，且必须是本轮 `rnd.model()` 或传输层实际返回的
+调用号——每轮至少要有一次真实模型调用。调用 `finish` 并收到平台确认后进程
+退出，确认前不要再发协议帧。stdout 只写协议 JSONL，日志写 stderr，不要在
+训练进程里等待 stdin 结束才开始输出。
+
+### 预测
+
+平台按选中产物的 `predict_argv` 启动进程，只把该产物挂载到 `/model`。SDK
+传给 `predict(sample, model_dir)` 的 `model_dir` 是 `/model` 根目录，不是
+检查点文件；检查点路径见环境变量 `CONTEST_ARTIFACT_PATH`。平台还会设置
+`CONTEST_ARTIFACT_MANIFEST`、`CONTEST_PREDICTION_CONTEXT`、
+`CONTEST_DATASET_KEY` 和 `CONTEST_TASK`。
+
+预测没有 start 帧，stdin 第一行就是样本：
+
+```json
+{"task":"classification","inputs":{"特征":0}}
+{"task":"regression","inputs":{"特征":0}}
+```
+
+`task` 是冻结合同里的 `classification` 或 `regression`，不是数据集代号。
+必须逐行输出并刷新，不能等 EOF；分类输出：
+
+```json
+{"outputs":[{"label":"normal","score":1}]}
+```
+
+`label` 非空且不重复，`score` 是 0 到 1 的有限数，最高分只能有一个。回归
+输出：
+
+```json
+{"outputs":{"value":0}}
+```
+
+`value` 是有限的非负数。缺行、等待 EOF、超时或形状不对，整次测量失败，平台
+不会补预测值。
+
+```python
+def predict(sample, model_dir):
+    # model_dir 是 /model 根目录；检查点路径见 CONTEST_ARTIFACT_PATH
+    if sample.task == "regression":
+        return {"value": 0}
+    return [{"label": "normal", "score": 1}]
+```
+
+### SDK 包内容
+
+| 路径 | 作用 |
+| --- | --- |
+| `contest_harness/protocol.py` | 协议常量、JSONL 收发、`isolate_stdio()` 隔离 stdout |
+| `contest_harness/cli.py` | `describe` / `train` / `predict` 入口与错误上报 |
+| `contest_harness/round.py` | `Round` 一轮训练的全部 RPC 和校验 |
+| `contest_harness/transport.py` | 本地 OpenAI 兼容 HTTP 传输层 |
+| `contest_harness/predict.py` | 逐行预测与输出形状校验 |
+| `contest_harness/data.py` | 公开 JSONL 读取 |
+| `contest_harness/errors.py` | 稳定错误码 `HarnessError` |
+| `template/harness.py` | 复制到 `/app/harness.py` 的入口垫片 |
+| `example/contest_submission.py` | 只验证协议的示例，不是可得分方案 |
+| `example/pi_submission.py` | 通过 SDK 传输调用精简 pi 的示例 |
+| `example/Dockerfile` | 镜像示例（需要另备 `example/pi.mjs`） |
+| `tests/` | 离线协议测试与可选真实模型测试 |
+
+### 本地检查
+
+在 SDK 目录运行离线测试：
+
+```bash
+python3 -m unittest tests.test_sdk tests.test_contract_regressions tests.test_transport_regressions -v
+```
+
+这些测试使用 JSONL 宿主替身，不会调用真实模型。`tests/test_live.py` 需要
+`PYTRIO_API_KEY`，可能产生费用；设置 `CONTEST_PI` 指向精简 pi 的 `pi.mjs`
+时还可通过 SDK 传输层运行握手。单元测试通过不代表比赛中能得到实际分数。
 
 ## 安全与合规
 
@@ -480,8 +794,10 @@ swanlab.finish()
 
 ## 当前限制
 
-- 官方数据和评测接口尚未就绪，因此算法代码暂不锁定。
-- 正式提交镜像格式、CPU/内存限制和启动命令尚未公布。
+- SDK 与公开数据投影已明确，但隐藏集和评分细节仍以平台规则为准，因此算法
+  代码暂不锁定。
+- 镜像须用 `docker save` 导出为归档上传，模型产物须符合 `checkpoint.npz`
+  交付约定且总量不超过 64 MiB；CPU/内存限制和启动命令尚未公布。
 - PyTRiO 校选赛阶段没有官方额度，获取账号后不要随意提交训练任务。
 - macOS 或 Windows 本地环境只用于开发；正式评测使用组委会统一、离线的
   运行环境，其操作系统、架构和镜像规范尚未在现有赛题规则中明确。
