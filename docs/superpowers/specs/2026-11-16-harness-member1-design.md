@@ -1,7 +1,7 @@
 # 成员 1 Harness 规格说明
 
 - 日期：2026-11-16
-- 状态：待评审（Draft for review）
+- 状态：已按官方 workspace.v2 SDK 修订（2026-11-17），待评审
 - 责任人：成员 1（数据入口、统一契约、主循环控制面、artifact 管理、Docker 交付）
 - 关联材料：`项目总结.txt`、`README.md`、`cpu-a-guide-20261110-v1/`、`cpu-b-rul-20261110-v1/`、`cpu-c-guide-20261110-v1/`
 
@@ -58,7 +58,7 @@
 
 | 编号 | 决策 | 理由 |
 | --- | --- | --- |
-| D-01 | 代码放在仓库根下的顶层 `harness/` 包，入口 `python -m harness.orchestrator` | 无需安装即可运行；与成员 1 的交付入口一致 |
+| D-01 | 内部包为 `zhixun_harness/`，本地入口 `python -m zhixun_harness.orchestrator`；官方入口仍是 `/app/harness.py` | 包名不能叫 `harness`，否则会被官方入口脚本遮蔽 |
 | D-02 | 采用「契约优先 + 进程内函数接口」路线 | 类型明确、可用 fake 测试、符合系统设计评分项 |
 | D-03 | 三个 `cpu-*-20261110-v1` 包**只是开发参考数据**，核心不依赖包路径 | 正式比赛另有数据与接口 |
 | D-04 | `task_id` 为不透明字符串；`task_type`、维度、类别、分组字段由阶段 `profile.json` 声明 | 不把 A/B/C 写死 |
@@ -118,19 +118,19 @@
 
 | 模块 | 职责 | 不负责 |
 | --- | --- | --- |
-| `harness/contracts.py` | 所有数据对象的定义、序列化、严格校验 | 不读文件、不训练 |
-| `harness/taskspec.py` | 从 `profile.json` 构造 `TaskSpec` | 不内置任务常量 |
-| `harness/codec.py` | 通用校验 + 可插拔 dev overlay，产出 `StageBundle` | 不做漂移或训练 |
-| `harness/hashing.py` | 文件哈希、canonical 哈希 | 不决定是否复用 |
-| `harness/sources.py` | 阶段发现与读取 | 不校验样本内容 |
-| `harness/store.py` | artifact 事务、原子提交、`active-model` | 不做业务决策 |
-| `harness/budget.py` | 资源计量与熔断 | 不执行训练 |
-| `harness/pipeline.py` | 定义四个成员接口 | 不实现算法 |
-| `harness/fakes.py` | 确定性假实现 | 不代表真实效果 |
-| `harness/orchestrator.py` | 状态机、主循环、CLI、信号、退出码 | 不含算法 |
-| `harness/errors.py` | 异常分类 | 不处理异常 |
-| `harness/config.py` | 配置加载与校验 | 不含默认业务阈值 |
-| `harness/platform.py` | `PlatformStageSource` 与官方适配器桩 | 未拿到官方契约前不实现细节 |
+| `zhixun_harness/contracts.py` | 所有数据对象的定义、序列化、严格校验 | 不读文件、不训练 |
+| `zhixun_harness/taskspec.py` | 从 `profile.json` 构造 `TaskSpec` | 不内置任务常量 |
+| `zhixun_harness/codec.py` | 通用校验 + 可插拔 dev overlay，产出 `StageBundle` | 不做漂移或训练 |
+| `zhixun_harness/hashing.py` | 文件哈希、canonical 哈希 | 不决定是否复用 |
+| `zhixun_harness/sources.py` | 阶段发现与读取 | 不校验样本内容 |
+| `zhixun_harness/store.py` | artifact 事务、原子提交、`active-model` | 不做业务决策 |
+| `zhixun_harness/budget.py` | 资源计量与熔断 | 不执行训练 |
+| `zhixun_harness/pipeline.py` | 定义四个成员接口 | 不实现算法 |
+| `zhixun_harness/fakes.py` | 确定性假实现 | 不代表真实效果 |
+| `zhixun_harness/orchestrator.py` | 状态机、主循环、CLI、信号、退出码 | 不含算法 |
+| `zhixun_harness/errors.py` | 异常分类 | 不处理异常 |
+| `zhixun_harness/config.py` | 配置加载与校验 | 不含默认业务阈值 |
+| `zhixun_harness/platform.py` | `PlatformStageSource` 与官方适配器桩 | 未拿到官方契约前不实现细节 |
 
 ---
 
@@ -428,11 +428,24 @@ data/stages/<task>/
 - `dir` 必须 resolve 到 `stage_root` 内，禁止绝对路径、`..`、符号链接。
 - 文件必须为普通文件；单文件 ≤ 128 MiB；总行数受 `profile.limits.max_rows` 限制。
 
-### 7.3 PlatformStageSource（stub）
+### 7.3 WorkspaceV2Source（官方适配器）
 
-正式接口未知，先定义接口与待确认清单。拿到官方说明后只补这一个类，主循环与契约不变。
+官方 `contest_harness 1.0.2` 已明确 `contest.harness.workspace.v2` 协议，因此正式的
+平台适配器是 `zhixun_harness/sources.py::WorkspaceV2Source`：
 
-待确认（见第 14 节）：阶段目录路径、manifest 名称与 schema、`stage_id` 传递方式、标签释放时机、ack 语义、结束信号、超时/重试、结果写回位置、资源限额。
+- 平台通过 stdin 的 `start` 帧驱动一轮，提供 `prompt`、`dataset_key`、`round_index`、
+  `task_contract`、父检查点摘要和可写 `/workspace`。
+- 训练投影为 `/data/train.jsonl`，公开验证投影为 `/data/validation.jsonl`；
+  `WorkspaceV2Source` 把两者分别转成内部训练 bundle 和评测 bundle。
+- 父产物来自 `/previous`，状态来自 `/state`，跨轮持久化只能通过
+  `rnd.save_state()`；`/workspace` 不跨轮保留。
+- 候选通过 `rnd.submit_candidate()` 提交，选择结果通过
+  `rnd.finish(selected_artifact_id=...)` 交回平台；平台持有 active model，
+  本地不再维护 `active-model.json` 作为权威。
+- 每轮至少一次真实 `rnd.model()` 调用，`model_call_ids` 必须是真实回执号。
+
+`PlatformStageSource` 只保留为未来平台协议的显式桩，未实现时直接抛
+`NotImplementedError`，避免调用方误以为已经支持。
 
 ### 7.4 本地构建脚本
 
@@ -801,7 +814,7 @@ class Evaluator(Protocol):
 ### 13.3 CLI
 
 ```bash
-python -m harness.orchestrator \
+python -m zhixun_harness.orchestrator \
   --stage-root data/stages/a \
   --artifact-root artifacts \
   --run-id run-001 \
@@ -928,19 +941,24 @@ python -m pytest -q
 
 ## 18. 待组委会确认（TBD）
 
-这些不阻塞本地开发；`PlatformStageSource` 先留桩。
+官方 workspace.v2 SDK 已解决大部分问题，剩余项不再阻塞显式适配器：
 
-1. 阶段目录的固定挂载路径。
-2. 阶段清单文件名与 JSON schema。
-3. `stage_id` 通过 CLI、环境变量、SDK、事件还是文件提供。
-4. 阶段数据何时完整。
-5. 标签是训练阶段立即可见、延迟释放还是完全隐藏。
-6. 下一阶段如何通知。
-7. 结束信号是什么。
-8. 超时、重试、重复 `stage_id` 如何处理。
-9. 当前模型、候选模型和最终结果写到哪里。
-10. CPU、内存和时间预算。
-11. 是否需要阶段 ack 或提交回执。
+| 原问题 | 现状 |
+| --- | --- |
+| 阶段目录路径 | `/data/train.jsonl`、`/data/validation.jsonl`、`/previous`、`/state`、`/workspace`、`/model` |
+| 阶段清单与 schema | 由 SDK `start` 帧的 `task_contract` 和 `public_projection` 提供 |
+| `stage_id` 来源 | `dataset_key` + `round_index`；内部使用 `round-<index>` |
+| 数据完整性 | 平台写入投影文件；SDK 逐行读取 |
+| 标签可见性 | 公开训练/验证集带 `answer`；隐藏集不挂载 |
+| 下一阶段通知 | 平台再次调用 `train(rnd)`；没有本地循环 |
+| 结束信号 | `rnd.finish()` + `round_ack` |
+| 超时/重试 | 由平台控制；SDK 侧只做本地校验 |
+| 结果写回 | `submit_candidate` + `save_state` + `finish` |
+| 资源预算 | `rnd.max_output_tokens`、`rnd.limits`；`/workspace` 候选 64 文件 / 64 MiB |
+| ack / 回执 | `finish` 返回 `round_ack`；候选返回 `artifact_id` 和验证摘要 |
+
+仍需向平台确认：`rnd.task` 中完整字段名、`rnd.limits` 的具体字节上限、真实宿主的
+超时行为。这些只影响适配器细节，不改变内部契约。
 
 ---
 
@@ -950,26 +968,34 @@ python -m pytest -q
 docs/superpowers/specs/2026-11-16-harness-member1-design.md   # 本文
 docs/interface-contract.md                                    # 成员 2–5 接口
 docs/references-member1.md                                    # 参考实现取舍
-harness/__init__.py
-harness/errors.py
-harness/contracts.py
-harness/taskspec.py
-harness/codec.py
-harness/hashing.py
-harness/sources.py
-harness/store.py
-harness/budget.py
-harness/pipeline.py
-harness/fakes.py
-harness/orchestrator.py
-harness/platform.py
-harness/config.py
+zhixun_harness/__init__.py
+zhixun_harness/errors.py
+zhixun_harness/contracts.py
+zhixun_harness/taskspec.py
+zhixun_harness/codec.py
+zhixun_harness/hashing.py
+zhixun_harness/sources.py
+zhixun_harness/store.py
+zhixun_harness/budget.py
+zhixun_harness/pipeline.py
+zhixun_harness/fakes.py
+zhixun_harness/orchestrator.py
+zhixun_harness/round_runner.py          # workspace.v2 一轮适配
+zhixun_harness/platform.py
+zhixun_harness/config.py
+contest_submission.py                    # 官方 train/predict 入口
+app/harness.py                           # 复制到镜像 /app/harness.py
+pyproject.toml
+Dockerfile
+contest-harness-sdk-1.0.2.tar.gz
 scripts/build_stages_a.py
 configs/harness.json
 configs/dev/a.json
 configs/dev/b.json
 configs/dev/c.json
-tests/...（见第 16 节）
+tests/...（见第 16 节；含 test_round_protocol.py）
+docs/interface-contract.md
+docs/references-member1.md
 README.md（更新目录结构与运行命令）
 .gitignore（增加 artifacts/）
 ```
@@ -980,7 +1006,7 @@ README.md（更新目录结构与运行命令）
 
 | 编号 | 决策 | 状态 |
 | --- | --- | --- |
-| D-01 | 顶层 `harness/` 包 | 已定 |
+| D-01 | 顶层 `zhixun_harness/` 包 | 已定 |
 | D-02 | 契约优先 + 进程内接口 | 已定 |
 | D-03 | 三个包仅为参考数据 | 已定 |
 | D-04 | 任务由 profile 声明，核心不认 A/B/C | 已定 |
@@ -999,7 +1025,7 @@ README.md（更新目录结构与运行命令）
 
 1. `python -m pytest -q` 全绿。
 2. `python scripts/build_stages_a.py --limit 6` 生成夹具，`test_build_stages_a` 通过。
-3. `python -m harness.orchestrator --stage-root tests/fixtures/stages_a --artifact-root /tmp/art --run-id demo --max-stages 2` 正常结束。
+3. `python -m zhixun_harness.orchestrator --stage-root tests/fixtures/stages_a --artifact-root /tmp/art --run-id demo --max-stages 2` 正常结束。
 4. 两个阶段都产生 `bundle.json`、`diagnosis.json`、`decision.json`、`evaluation.json`、`record.json`、`events.jsonl`。
 5. 重复运行同一 `stage_id` 且内容相同 → 复用，不重复训练。
 6. 篡改同一 `stage_id` 的内容 → exit 2，且不修改 active-model。
@@ -1007,3 +1033,26 @@ README.md（更新目录结构与运行命令）
 8. 发送 SIGTERM → 无半提交阶段，exit 0。
 9. 输入目录只读、断网、非 root 下运行通过。
 10. 所有路径处理使用 `pathlib.Path`，无 Windows 专属依赖。
+
+---
+
+## 22. workspace.v2 对齐修订（2026-11-17）
+
+官方 `contest_harness 1.0.2` 下载包与本规格的差异，以及本次落地的处理：
+
+| 原设计 | workspace.v2 事实 | 修订 |
+| --- | --- | --- |
+| 自建阶段循环 `source.next()` | 平台调用 `train(rnd)`，每轮一个 start 帧 | 保留本地 `LocalManifestSource` 供离线开发；正式路径改走 `WorkspaceV2Source` + `round_runner` |
+| `artifacts/active-model.json` 是权威 | 平台持有父检查点，`finish(selected_artifact_id)` 决定选择 | 本地 store 仅用于离线开发；正式运行以平台父产物为准 |
+| 跨轮 artifact 目录常驻 | `/workspace` 本轮可写，跨轮只剩 `/state` 和平台 history | 证据写 `save_state`、`finish` 记录和 stderr/SwanLab；候选受 64 文件 / 64 MiB 限制 |
+| `harness/` 包名 | 镜像必须存在 `/app/harness.py` | 内部包改名 `zhixun_harness/` |
+| 自建 `predict` 循环 | SDK `serve_predictions` 逐行读写并 flush | `contest_submission.predict` 只返回结果，由 SDK 负责协议 |
+| 每轮不需要模型调用 | `finish` 要求真实 `model_call_ids` | 假决策通过 `RoundModelGateway` 调一次 `rnd.model()`；正式决策由成员 3 替换 |
+| `PlatformStageSource` 预留 | 官方协议已明确 | 改由 `WorkspaceV2Source` 实现；`PlatformStageSource` 仅保留为未来桩 |
+
+已落地的接口与验证：
+
+- `zhixun_harness/round_runner.py`：一轮 `train(rnd)` 的完整适配。
+- `tests/test_round_protocol.py`：用真实 `contest_harness` 协议帧跑通 `train`。
+- `app/harness.py` + `contest_submission.py`：官方入口与选手模块。
+- `Dockerfile`：Python 3.12 + 官方 SDK + 本包，非 root 运行。

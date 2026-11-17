@@ -11,9 +11,9 @@
 系统既支持对工业模型进行持续训练，也支持通过大模型智能体与 Harness
 自动选择优化策略。所有训练、调整和评估实验都需要记录到 SwanLab。
 
-> 当前状态：官方数据包与选手 Harness SDK 1.0.2 已到位，SDK 的目录约定、
-> 数据格式和提交协议见下文「选手 Harness SDK 接入」。评分细节和隐藏集仍以
-> 平台规则为准。
+> 当前状态：官方数据包与选手 Harness SDK 1.0.2 已到位；成员 1 的控制面骨架
+> 已实现并通过协议测试，成员 2–5 暂用假实现占位。评分细节和隐藏集仍以平台
+> 规则为准。
 
 ## 新手先理解三个工具
 
@@ -155,22 +155,31 @@ flowchart LR
 
 ```text
 .
-├── src/
-│   ├── monitor/       # 漂移监测
-│   ├── diagnose/      # 漂移诊断与归因
-│   ├── optimize/      # 训练、调参和优化策略
-│   ├── evaluate/      # 候选模型评估
-│   ├── rollback/      # 回滚与安全保护
-│   └── harness/       # 自动闭环和工具调度
-├── configs/           # 不含密钥的实验配置
-├── scripts/           # 启动、验证、打包脚本
-├── tests/             # 单元测试与端到端测试
-├── docs/              # 架构、实验规范和运行手册
-├── data/              # 官方数据，不提交到 Git
-└── swanlab_smoke_test.py
+├── zhixun_harness/        # 成员 1 控制面（契约、校验、编排、store）
+│   ├── contracts.py       # 成员间数据契约
+│   ├── codec.py           # JSONL 读取、校验、StageBundle
+│   ├── hashing.py         # source / canonical 哈希
+│   ├── sources.py         # 本地 manifest 与 workspace.v2 适配
+│   ├── store.py           # 原子 artifact 事务与 active-model
+│   ├── budget.py          # 预算与熔断
+│   ├── pipeline.py        # 成员 2–5 接口
+│   ├── fakes.py           # 假实现（不可得分）
+│   ├── orchestrator.py    # 本地两阶段主循环
+│   ├── round_runner.py    # 官方一轮 train(rnd) 适配
+│   └── platform.py        # 平台适配器导出
+├── app/harness.py         # 官方入口，复制为 /app/harness.py
+├── contest_submission.py  # 官方选手模块 train / predict
+├── configs/               # 不含密钥的实验配置
+├── scripts/               # 启动、验证、打包脚本
+├── tests/                 # 单元测试、协议测试与夹具
+├── docs/                  # 接口契约、参考实现与规格
+├── contest-harness-sdk-1.0.2.tar.gz  # 官方 SDK 归档
+├── data/                  # 官方数据，不提交到 Git
+├── Dockerfile
+└── pyproject.toml
 ```
 
-模型权重、checkpoint、实验输出和虚拟环境不进入 Git 仓库。
+模型权重、checkpoint、实验输出、`artifacts/` 和虚拟环境不进入 Git 仓库。
 
 ## 快速开始
 
@@ -782,6 +791,85 @@ python3 -m unittest tests.test_sdk tests.test_contract_regressions tests.test_tr
 这些测试使用 JSONL 宿主替身，不会调用真实模型。`tests/test_live.py` 需要
 `PYTRIO_API_KEY`，可能产生费用；设置 `CONTEST_PI` 指向精简 pi 的 `pi.mjs`
 时还可通过 SDK 传输层运行握手。单元测试通过不代表比赛中能得到实际分数。
+
+## 成员 1 Harness 控制面
+
+成员 1 负责数据入口、统一契约、主循环、artifact 管理和镜像交付。当前实现
+位于 `zhixun_harness/`，官方入口由 `app/harness.py` 和
+`contest_submission.py` 提供。
+
+> 包名不叫 `harness`，因为镜像里的 `/app/harness.py` 会遮蔽同名包。
+
+### 本地运行
+
+安装开发依赖并运行测试：
+
+```bash
+python -m pip install -e . pytest
+python -m pytest -q
+```
+
+从参考包生成两阶段夹具：
+
+```bash
+python scripts/build_stages_a.py \
+  --package cpu-a-guide-20261110-v1 \
+  --output tests/fixtures/stages_a \
+  --limit 6
+```
+
+运行本地两阶段闭环（假 Pipeline）：
+
+```bash
+python -m zhixun_harness.orchestrator \
+  --stage-root tests/fixtures/stages_a \
+  --artifact-root /tmp/zhixun-artifacts \
+  --run-id demo \
+  --max-stages 2 \
+  --initial-checkpoint cpu-a-guide-20261110-v1/checkpoint.npz \
+  --config configs/harness.json
+```
+
+输出在 `artifact-root` 下：`active-model.json`、`runs/<run_id>/stage-*/`、
+`manifest.json`、`bundle.json`、`diagnosis.json`、`decision.json`、
+`evaluation.json`、`record.json`、`events.jsonl`。
+
+### 官方协议入口
+
+本地验证 `describe` 与 `predict`：
+
+```bash
+pip install contest-harness-sdk-1.0.2.tar.gz
+PYTHONPATH=. python app/harness.py describe
+printf '%s\n' '{"task":"classification","inputs":{"x":1}}' \
+  | PYTHONPATH=. python app/harness.py predict
+```
+
+`train` 由平台注入 `start` 帧，`tests/test_round_protocol.py` 用真实 SDK
+协议跑通了这条链路。正式运行时平台持有父检查点、状态和评分，我们只通过
+`submit_candidate`、`save_state`、`finish` 交回结果。
+
+### 构建镜像
+
+```bash
+docker build -t zhixun-harness:0.1.0 .
+```
+
+镜像内含官方 SDK、本包和 `contest_submission.py`，以非 root 用户运行，
+入口为 `python3 /app/harness.py`。
+
+### 假实现与真实实现的边界
+
+`fakes.py` 中的诊断、决策、训练和评测都是**协议占位**：
+
+- 假诊断返回固定漂移结论；
+- 假决策每轮调用一次平台模型，但选择逻辑是固定的；
+- 假训练把父检查点哈希包装成候选，不训练模型；
+- 假评测返回常数指标；
+- 假预测返回合法但无意义的输出。
+
+它们只用于验证控制面，不代表分数。成员 2–5 按
+`docs/interface-contract.md` 替换对应实现即可，不需要改编排器。
 
 ## 安全与合规
 

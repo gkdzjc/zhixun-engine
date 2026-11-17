@@ -6,6 +6,11 @@ models/
 checkpoints/
 outputs/
 swanlog/
+artifacts/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
 *.log
 __pycache__/
 *.py[cod]

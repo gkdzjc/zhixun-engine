@@ -1,0 +1,26 @@
+# Harness image for contest.harness.workspace.v2.
+# Build from the repository root:
+#   docker build -t zhixun-harness:0.1.0 .
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /opt/zhixun
+
+COPY contest-harness-sdk-1.0.2.tar.gz /tmp/contest-harness-sdk-1.0.2.tar.gz
+RUN pip install --no-cache-dir /tmp/contest-harness-sdk-1.0.2.tar.gz
+
+COPY pyproject.toml /opt/zhixun/pyproject.toml
+COPY zhixun_harness /opt/zhixun/zhixun_harness
+RUN pip install --no-cache-dir .
+
+COPY app/harness.py /app/harness.py
+COPY contest_submission.py /app/contest_submission.py
+
+RUN mkdir -p /workspace && chown 65534:65534 /workspace
+
+ENV CONTEST_SUBMISSION=contest_submission
+WORKDIR /app
+USER 65534:65534
+ENTRYPOINT ["python3", "/app/harness.py"]
