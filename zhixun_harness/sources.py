@@ -138,7 +138,9 @@ class WorkspaceV2Source:
         first_inputs = self._train_rows[0].get("inputs")
         if not isinstance(first_inputs, dict) or not first_inputs:
             raise StageDataError("the first training row has no inputs")
-        feature_keys = tuple(sorted(flatten_inputs(first_inputs, 1)))
+        # Match the official baseline: sorted object keys, numeric array order.
+        # Sorting flattened strings puts features[10] before features[2].
+        feature_keys = tuple(flatten_inputs(first_inputs, 1))
         task_type = task.get("task_type") or task.get("task") or "classification"
         if task_type not in ("classification", "regression"):
             raise StageDataError(f"unsupported task type: {task_type}")

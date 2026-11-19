@@ -12,7 +12,12 @@ COPY contest-harness-sdk-1.0.2.tar.gz /tmp/contest-harness-sdk-1.0.2.tar.gz
 RUN pip install --no-cache-dir /tmp/contest-harness-sdk-1.0.2.tar.gz
 
 COPY pyproject.toml /opt/zhixun/pyproject.toml
+COPY contest_submission.py /opt/zhixun/contest_submission.py
 COPY zhixun_harness /opt/zhixun/zhixun_harness
+COPY member2 /opt/zhixun/member2
+COPY member3 /opt/zhixun/member3
+COPY vendor /opt/zhixun/vendor
+COPY configs /app/configs
 RUN pip install --no-cache-dir .
 
 COPY app/harness.py /app/harness.py
@@ -20,7 +25,8 @@ COPY contest_submission.py /app/contest_submission.py
 
 RUN mkdir -p /workspace && chown 65534:65534 /workspace
 
-ENV CONTEST_SUBMISSION=contest_submission
+ENV CONTEST_SUBMISSION=contest_submission \
+    ZHIXUN_BASELINES=/opt/zhixun/vendor
 WORKDIR /app
 USER 65534:65534
 ENTRYPOINT ["python3", "/app/harness.py"]

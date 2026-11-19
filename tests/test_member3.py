@@ -1,0 +1,156 @@
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from member3.decider import LLMDecider
+from zhixun_harness.budget import BudgetState
+from zhixun_harness.config import load_config, HarnessConfig
+from zhixun_harness.contracts import Diagnosis
+from zhixun_harness.errors import DecisionError, ConfigError, TrainingError
+from zhixun_harness.pipeline import ModelReceipt
+from zhixun_harness.round_state import RoundState, track_rows
+from zhixun_harness.components import build_pipeline, build_evaluator
+
+
+class Gateway:
+    max_output_tokens = 512
+
+    def __init__(self, reply=None, usage=100, fail=False):
+        self.reply = reply or json.dumps({"action": "finetune", "params": {"epochs": 5, "seed": 1}, "rationale": "轻量续训"})
+        self.usage, self.fail, self.calls = usage, fail, []
+
+    def call(self, messages, **options):
+        self.calls.append((messages, options))
+        if self.fail:
+            raise TimeoutError("offline")
+        response = {"usage": {"total_tokens": self.usage}} if self.usage is not None else {}
+        return ModelReceipt("receipt-123", self.reply, response)
+
+
+@pytest.fixture
+def diagnosis():
+    notes = {"v": "member2-drift-v1", "metric": "macro_f1", "current": 0.7,
+             "reference": 0.9, "reference_src": "at_activation", "perf_drop": 0.2,
+             "severity": "severe", "rows": {"total": 1000}, "epochs_hint": 20}
+    return Diagnosis("diag-1", "A", "round-0001", "a1", 1.3, True, "mixed",
+                     {"macro_f1": 0.7}, {"cpu_seconds": 100, "tokens": 50000, "label_quota": 0},
+                     "retrain_full", (), notes=json.dumps(notes))
+
+
+def setup_decider(tmp_path, gateway=None, actions=("no_update", "finetune", "retrain_full", "retrain_recent"), cost=2):
+    state = RoundState(tmp_path)
+    decider = LLMDecider()
+    decider.bind_round(SimpleNamespace(gateway=gateway or Gateway(), supported_actions=actions,
+                                       estimate_training_cost=lambda action, params: cost, member_dir=state.member_dir))
+    budget = BudgetState.from_config({"tokens": 50000, "cpu_seconds": 100})
+    return decider, budget
+
+
+def test_model_changes_rule_and_keeps_receipt(tmp_path, diagnosis):
+    decider, budget = setup_decider(tmp_path)
+    result = decider.decide(diagnosis, [], budget)
+    assert result.action == "finetune"  # rule recommendation is retrain_full
+    assert result.params["epochs"] == 5
+    assert result.based_on == diagnosis.diagnosis_id
+    assert result.estimated_cost == {"cpu_seconds": 2.0, "tokens": 100, "label_quota": 0}
+    assert budget.tokens == 100
+    assert decider.last_record["status"] == "model"
+    assert "receipt-123" in result.rationale
+    assert json.loads((tmp_path / "members/decision/latest.json").read_text(encoding="utf-8"))["call_id"] == "receipt-123"
+
+
+@pytest.mark.parametrize("reply", [
+    "not json", "```json\n{}\n```", "[]", '{"action":"no_update","action":"finetune"}',
+    '{"action":"finetune","params":{"epochs":NaN},"rationale":"x"}',
+    json.dumps({"action": "rollback", "params": {}, "rationale": "x"}),
+    json.dumps({"action": "finetune", "params": {"epochs": True, "seed": 1}, "rationale": "x"}),
+    json.dumps({"action": "finetune", "params": {"epochs": 1000, "seed": 1}, "rationale": "x"}),
+    json.dumps({"action": "finetune", "params": {"epochs": 5, "seed": 1, "shell": "anything"}, "rationale": "x"}),
+    json.dumps({"action": "finetune", "params": {"epochs": 5, "seed": 1, "learning_rate": -1}, "rationale": "x"}),
+    json.dumps({"action": "retrain_recent", "params": {"epochs": 5, "seed": 1, "window_ratio": 0}, "rationale": "x"}),
+    json.dumps({"action": "finetune", "params": {"epochs": 5}, "rationale": "x"}),
+])
+def test_invalid_reply_uses_validated_rule_once(tmp_path, diagnosis, reply):
+    gateway = Gateway(reply)
+    decider, budget = setup_decider(tmp_path, gateway)
+    result = decider.decide(diagnosis, [], budget)
+    assert result.action == "retrain_full"
+    assert decider.last_record["status"] == "fallback"
+    assert len(gateway.calls) == 1
+
+
+@pytest.mark.parametrize("mode", ["no_trainer", "unknown", "bad_notes", "no_cpu", "cost_too_high", "missing_estimate"])
+def test_insufficient_evidence_or_capability_keeps_parent(tmp_path, diagnosis, mode):
+    decider, budget = setup_decider(tmp_path)
+    if mode == "no_trainer":
+        decider.context.supported_actions = ("no_update",)
+    elif mode == "unknown":
+        diagnosis = replace(diagnosis, notes='{"severity":"unknown"}', recommendation="investigate")
+    elif mode == "bad_notes":
+        diagnosis = replace(diagnosis, notes="{truncated")
+    elif mode == "no_cpu":
+        budget.record_usage(cpu_seconds=100)
+    elif mode == "cost_too_high":
+        decider.context.estimate_training_cost = lambda action, params: 101
+    else:
+        decider.context.estimate_training_cost = None
+    assert decider.decide(diagnosis, [], budget).action == "no_update"
+
+
+def test_transport_failure_cannot_fake_completion(tmp_path, diagnosis):
+    gateway = Gateway(fail=True)
+    decider, budget = setup_decider(tmp_path, gateway)
+    with pytest.raises(DecisionError, match="model call failed"):
+        decider.decide(diagnosis, [], budget)
+    assert budget.tokens > 0
+    assert len(gateway.calls) == 1
+
+
+def test_zero_tokens_stops_before_call(tmp_path, diagnosis):
+    decider, _ = setup_decider(tmp_path)
+    with pytest.raises(DecisionError, match="token budget"):
+        decider.decide(diagnosis, [], BudgetState.from_config({"tokens": 0}))
+    assert not decider.context.gateway.calls
+
+
+def test_output_cap_and_unreported_usage(tmp_path, diagnosis):
+    gateway = Gateway(usage=None)
+    gateway.max_output_tokens = 32
+    decider, budget = setup_decider(tmp_path, gateway)
+    decider.decide(diagnosis, [], budget)
+    assert gateway.calls[0][1]["max_tokens"] == 32
+    assert budget.tokens > 32
+    assert decider.last_record["token_source"] == "conservative_reservation"
+
+
+def test_real_usage_over_budget_still_accounted(tmp_path, diagnosis):
+    decider, budget = setup_decider(tmp_path, Gateway(usage=60000))
+    assert decider.decide(diagnosis, [], budget).action == "no_update"
+    assert budget.tokens == 60000
+
+
+def test_state_tracks_changes_separately_and_restarts(tmp_path):
+    state = RoundState(tmp_path)
+    bundle = SimpleNamespace(ids=("a", "b"), features=np.array([[1], [2]]), targets=np.array([0, 1]))
+    assert track_rows(state, {"train": bundle})["train"].new_mask.tolist() == [True, True]
+    state = RoundState(tmp_path)
+    assert track_rows(state, {"train": bundle})["train"].new_mask.tolist() == [False, False]
+    bundle.features[1] = 3
+    result = track_rows(state, {"train": bundle, "validation": bundle})
+    assert result["train"].new_mask.tolist() == [False, True]
+    assert result["validation"].new_mask.tolist() == [True, True]
+
+
+def test_configs_and_missing_trainer_are_explicit():
+    config = load_config("configs/harness.member3.json")
+    pipeline = build_pipeline(config, Gateway())
+    assert pipeline.parts["decide"].__class__ is LLMDecider
+    assert build_evaluator(config).__class__.__name__ == "OfficialEvaluator"
+    load_config("configs/harness.member2.json")
+    with pytest.raises(TrainingError):
+        pipeline.train_candidate(None, None, None, None)
+    with pytest.raises(ConfigError):
+        build_evaluator(HarnessConfig(pipeline={"diagnose": "member2.drift:DriftDiagnoser", "decide": "member3.decider:LLMDecider"}))

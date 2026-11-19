@@ -34,7 +34,9 @@ class HarnessConfig:
     retry: dict = field(default_factory=lambda: {"read_attempts": 3, "backoff_seconds": 0.5, "on_stage_error": "continue"})
     artifact: dict = field(default_factory=lambda: {"embed_arrays": False, "cleanup_tmp_on_start": False})
     initial_checkpoint: str | None = None
-    pipeline: str = "fakes"
+    pipeline: str | dict = "fakes"
+    evaluator: str = "fakes"
+    predictor: str = "fakes"
     schema_version: str = CONFIG_SCHEMA
 
     def __post_init__(self):
@@ -48,6 +50,11 @@ class HarnessConfig:
         if self.retry.get("on_stage_error") not in ("continue", "stop"):
             raise ConfigError("retry.on_stage_error must be continue or stop")
         BudgetState.from_config(self.budget)
+        if self.pipeline != "fakes":
+            if not isinstance(self.pipeline, dict) or set(self.pipeline) - {
+                "diagnose", "decide", "train_candidate", "evaluate_and_commit"
+            }:
+                raise ConfigError("pipeline must be fakes or a component mapping")
 
 
 def load_config(path: str | Path | None) -> HarnessConfig:
@@ -62,7 +69,7 @@ def load_config(path: str | Path | None) -> HarnessConfig:
         raise ConfigError(f"config file is invalid: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError("config must be a JSON object")
-    allowed = {"schema_version", "pipeline", "gate", "budget", "retry", "artifact", "initial_checkpoint"}
+    allowed = {"schema_version", "pipeline", "gate", "budget", "retry", "artifact", "initial_checkpoint", "evaluator", "predictor"}
     unknown = set(data) - allowed
     if unknown:
         raise ConfigError("unknown config field(s): " + ", ".join(sorted(unknown)))
@@ -73,6 +80,8 @@ def load_config(path: str | Path | None) -> HarnessConfig:
         artifact=dict(HarnessConfig().artifact, **data.get("artifact", {})),
         initial_checkpoint=data.get("initial_checkpoint"),
         pipeline=data.get("pipeline", "fakes"),
+        evaluator=data.get("evaluator", "official" if isinstance(data.get("pipeline"), dict) else "fakes"),
+        predictor=data.get("predictor", "official" if isinstance(data.get("pipeline"), dict) else "fakes"),
         schema_version=data.get("schema_version", CONFIG_SCHEMA),
     )
 

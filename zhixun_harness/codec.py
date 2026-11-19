@@ -79,7 +79,7 @@ def flatten_inputs(inputs: Mapping, number: int = 0) -> dict[str, float]:
         if depth > 8:
             _fail("inputs nesting is too deep", line=number)
         if isinstance(value, dict):
-            for key, item in value.items():
+            for key, item in sorted(value.items()):
                 walk(f"{prefix}.{key}" if prefix else str(key), item, depth + 1)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
@@ -90,9 +90,11 @@ def flatten_inputs(inputs: Mapping, number: int = 0) -> dict[str, float]:
             scalar = float(value)
             if not math.isfinite(scalar):
                 _fail(f"feature {prefix!r} must be finite", line=number)
+            if prefix in flat:
+                _fail("ambiguous flattened feature path", line=number)
             flat[prefix] = scalar
 
-    for key, value in inputs.items():
+    for key, value in sorted(inputs.items()):
         walk(str(key), value, 0)
     if not flat:
         _fail("inputs contain no numeric features", line=number)

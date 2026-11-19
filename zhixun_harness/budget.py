@@ -103,6 +103,21 @@ class BudgetState:
             "label_quota": left(self.label_quota, self.limits["label_quota"]),
         }
 
+    def record_usage(self, *, cpu_seconds=0.0, tokens=0, label_quota=0):
+        """Record already incurred usage even when it exceeds a limit."""
+        import math
+        if isinstance(cpu_seconds, bool) or not isinstance(cpu_seconds, (int, float)) or not math.isfinite(cpu_seconds) or cpu_seconds < 0:
+            raise ConfigError("invalid CPU usage")
+        if any(type(v) is not int or v < 0 for v in (tokens, label_quota)):
+            raise ConfigError("invalid token/label usage")
+        self.cpu_seconds += cpu_seconds
+        self.tokens += tokens
+        self.label_quota += label_quota
+
+    def exhausted(self):
+        return [key for key in ("cpu_seconds", "tokens", "label_quota")
+                if self.limits[key] is not None and getattr(self, key) >= self.limits[key]]
+
     def to_dict(self) -> dict:
         return {
             "limits": dict(self.limits),

@@ -12,6 +12,8 @@ import signal
 import sys
 import time
 import uuid
+import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 from .budget import BudgetState
@@ -34,6 +36,8 @@ from .errors import (
 from .fakes import FakeEvaluator, FakeModelGateway, FakePipeline
 from .sources import LocalManifestSource
 from .store import ArtifactStore
+from .components import build_pipeline, build_evaluator
+from .round_state import RoundState, RoundContext, track_rows
 
 LOGGER = logging.getLogger("zhixun_harness")
 
@@ -123,7 +127,30 @@ def run(
                               "data": {"sample_count": bundle.sample_count,
                                        "canonical_sha256": bundle.canonical_sha256}})
             started = time.monotonic()
-            current = evaluator.evaluate(active, bundle)
+            context = None
+            if hasattr(pipeline, "bind_round"):
+                state = RoundState(store.root / "member-state" / hashlib.sha256(bundle.task_id.encode()).hexdigest()[:20])
+                validation = None
+                if bundle.eval_features is not None and len(bundle.eval_ids):
+                    validation = replace(bundle, stage_id=bundle.stage_id + "-validation",
+                        ids=bundle.eval_ids, features=bundle.eval_features, targets=bundle.eval_targets,
+                        group_ids=bundle.eval_group_ids, sample_count=len(bundle.eval_ids))
+                deltas = track_rows(state, {"train": bundle, "validation": validation})
+                ref = state.read("reference.json", {})
+                if ref.get("checkpoint_sha256") != active.checkpoint_sha256:
+                    ref = {}
+                gate = dict(config.gate, metric_name="macro_f1" if bundle.task_type == "classification" else "rmse",
+                            direction="maximize" if bundle.task_type == "classification" else "minimize")
+                context = RoundContext(bundle.task_id, budget.stages, state, active,
+                    checkpoint_path=store.root / active.checkpoint_uri, eval_bundle=validation,
+                    history=[dict(r.to_dict(), id=r.record_id) for r in history], reference=ref,
+                    new_rows=deltas["train"], new_validation_rows=deltas.get("validation"),
+                    gateway=getattr(pipeline, "gateway", None), gate=gate)
+                pipeline.bind_round(context)
+                if hasattr(evaluator, "bind_round"):
+                    evaluator.bind_round(context)
+            current = evaluator.evaluate(active, context.eval_bundle) if context and context.eval_bundle is not None else (
+                {} if context else evaluator.evaluate(active, bundle))
             diagnosis = pipeline.diagnose(bundle, current, budget)
             txn.write_json("diagnosis.json", diagnosis.to_dict())
             decision = pipeline.decide(diagnosis, history, budget)
@@ -149,7 +176,8 @@ def run(
                 if candidate is None:
                     raise StageDataError("pipeline returned no candidate")
                 txn.write_candidate(candidate)
-                evaluation = pipeline.evaluate_and_commit(bundle, candidate, active, config.gate)
+                evaluation = pipeline.evaluate_and_commit(bundle, candidate, active,
+                    context.gate if context else config.gate, **({"eval_bundle": context.eval_bundle} if context else {}))
                 txn.write_json("evaluation.json", evaluation.to_dict())
                 if evaluation.gate == "promote":
                     active_after = candidate.checkpoint_sha256
@@ -191,6 +219,14 @@ def run(
             elif pending == "rollback":
                 active = store.rollback()
             history.append(record)
+            if context is not None:
+                ref = dict(context.reference)
+                if final_action == "promote":
+                    ref = {"checkpoint_sha256": active.checkpoint_sha256,
+                           "at_activation": evaluation.candidate_metrics}
+                else:
+                    ref.update(checkpoint_sha256=active.checkpoint_sha256, last_round=current)
+                context.state.write("reference.json", ref)
             source.ack(descriptor.stage_id, "done")
             LOGGER.info("stage %s committed: %s", descriptor.stage_id, final_action)
         except BudgetExceeded:
@@ -236,8 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             initial = Path(overlay.get("package_dir", ".")) / overlay["initial_checkpoint"]
         source = LocalManifestSource(args.stage_root)
         with ArtifactStore(args.artifact_root, args.run_id) as store:
-            pipeline = FakePipeline(FakeModelGateway(), config.gate)
-            run(source, store, pipeline, FakeEvaluator(), config,
+            pipeline = build_pipeline(config, FakeModelGateway())
+            run(source, store, pipeline, build_evaluator(config), config,
                 max_stages=args.max_stages, initial_checkpoint=initial, overlay=overlay)
         return 0
     except BudgetExceeded as exc:

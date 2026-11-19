@@ -9,9 +9,15 @@ description = "Member 1 control plane for the Zhixun industrial model self-evolu
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+py-modules = ["contest_submission"]
+
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["zhixun_harness*"]
+include = ["zhixun_harness*", "member2*", "member3*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

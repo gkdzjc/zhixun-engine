@@ -56,7 +56,12 @@ def test_symlink_in_stage_is_rejected(tmp_path):
     write_stage(tmp_path, "stage-01", [{"stage_id": "s", "dir": "stage-01"}])
     target = tmp_path / "outside.txt"
     target.write_text("x")
-    (tmp_path / "stage-01" / "extra.txt").symlink_to(target)
+    try:
+        (tmp_path / "stage-01" / "extra.txt").symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symlink creation privilege")
+        raise
     source = LocalManifestSource(tmp_path)
     descriptor = source.next()
     with pytest.raises(StageDataError):

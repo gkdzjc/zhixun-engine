@@ -10,14 +10,18 @@ from __future__ import annotations
 import json
 import os
 import uuid
+import hashlib
+import time
 from pathlib import Path
 
 from .budget import BudgetState
 from .codec import bind_stage, normalize_stage
-from .config import HarnessConfig
+from .config import HarnessConfig, load_config
+from .components import build_pipeline, build_evaluator, build_predictor
+from .round_state import RoundState, RoundContext, track_rows
 from .contracts import ActiveModel, now_utc
-from .errors import StageDataError
-from .fakes import FakeEvaluator, FakePipeline, FakePredictor, RoundModelGateway
+from .errors import StageDataError, DecisionError
+from .fakes import RoundModelGateway
 from .sources import WorkspaceV2Source
 
 PREDICT_ARGV = ["python3", "/app/harness.py", "predict"]
@@ -45,10 +49,10 @@ def _active_from_round(rnd) -> ActiveModel:
     )
 
 
-def _save_state(rnd, payload: dict):
+def _save_state(rnd, payload: dict, state_root=None):
     work = _work_dir()
     destination = work / f"state-{uuid.uuid4().hex[:12]}"
-    state = rnd.state_workspace(destination)
+    state = Path(state_root) if state_root is not None else rnd.state_workspace(destination)
     (state / "round.json").write_text(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
@@ -57,7 +61,8 @@ def _save_state(rnd, payload: dict):
 
 
 def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None = None) -> dict:
-    config = config or HarnessConfig()
+    cpu_started = time.process_time()
+    config = config or load_config(os.environ.get("CONTEST_CONFIG"))
     source = WorkspaceV2Source(rnd)
     descriptor = source.next()
     if descriptor is None:
@@ -73,16 +78,50 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         )
 
     gateway = RoundModelGateway(rnd)
-    pipeline = pipeline or FakePipeline(gateway, config.gate)
-    evaluator = evaluator or FakeEvaluator()
+    pipeline = pipeline or build_pipeline(config, gateway)
+    evaluator = evaluator or build_evaluator(config)
     budget = BudgetState.from_config(config.budget)
-    budget.begin_stage()
-
     active = _active_from_round(rnd)
     history_records = list(rnd.history())
-    current = evaluator.evaluate(active, eval_bundle or bundle)
+    context = None
+    state_root = None
+    if hasattr(pipeline, "bind_round"):
+        # SDK verifies the parent digest. Never search /app or swallow a mismatch.
+        paths = rnd.parent.descriptor["checkpoint_paths"]
+        if len(paths) != 1:
+            raise StageDataError("baseline adapter requires exactly one declared checkpoint")
+        checkpoint_path = rnd.parent.path(paths[0])
+        state_root = rnd.state_workspace(_work_dir() / f"state-{uuid.uuid4().hex[:12]}")
+        dataset_slot = hashlib.sha256(str(rnd.dataset_key).encode()).hexdigest()[:20]
+        state = RoundState(Path(state_root) / "datasets" / dataset_slot)
+        used = state.read("budget.json", {})
+        budget.record_usage(cpu_seconds=used.get("cpu_seconds", 0), tokens=used.get("tokens", 0),
+                            label_quota=used.get("label_quota", 0))
+        budget.stages = used.get("stages", 0)
+        deltas = track_rows(state, {"train": bundle, "validation": eval_bundle})
+        reference = state.read("reference.json", {})
+        if reference.get("checkpoint_sha256") != active.checkpoint_sha256:
+            reference = {}
+        gate = dict(config.gate)
+        gate.update(metric_name=source.metric_name, direction=source.metric_direction)
+        context = RoundContext(str(rnd.dataset_key), int(rnd.round_index), state, active,
+                               parent_dir=checkpoint_path.parent, eval_bundle=eval_bundle,
+                               history=history_records, checkpoint_path=checkpoint_path,
+                               reference=reference, new_rows=deltas["train"],
+                               new_validation_rows=deltas.get("validation"), gateway=gateway, gate=gate)
+        pipeline.bind_round(context)
+        if hasattr(evaluator, "bind_round"):
+            evaluator.bind_round(context)
+    budget.begin_stage()
+    current = ({} if context is not None and eval_bundle is None
+               else evaluator.evaluate(active, eval_bundle or bundle))
     diagnosis = pipeline.diagnose(bundle, current, budget)
+    if context is not None:
+        budget.record_usage(cpu_seconds=time.process_time() - cpu_started)
+        cpu_started = time.process_time()
     decision = pipeline.decide(diagnosis, history_records, budget)
+    if context is not None and decision.action == "rollback":
+        raise DecisionError("rollback restoration is not implemented; cannot claim rollback")
 
     candidate = None
     evaluation = None
@@ -95,7 +134,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         if candidate is None:
             raise StageDataError("pipeline returned no candidate")
         evaluation = pipeline.evaluate_and_commit(
-            bundle, candidate, active, config.gate, eval_bundle=eval_bundle
+            bundle, candidate, active, context.gate if context else config.gate, eval_bundle=eval_bundle
         )
         if evaluation.gate == "promote":
             candidate_dir = _work_dir() / f"candidate-{uuid.uuid4().hex[:12]}"
@@ -119,6 +158,18 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         else:
             final_action = "keep"
 
+    if context is not None:
+        budget.record_usage(cpu_seconds=time.process_time() - cpu_started)
+        context.state.write("budget.json", budget.to_dict()["used"])
+        # Persist the diagnosis and decision, not just their ids, for member 5 to export.
+        context.state.write("latest-round.json", {"diagnosis": diagnosis.to_dict(), "decision": decision.to_dict()})
+        ref = dict(context.reference)
+        if final_action == "promote":
+            ref = {"checkpoint_sha256": candidate.checkpoint_sha256,
+                   "at_activation": dict(evaluation.candidate_metrics)}
+        else:
+            ref.update(checkpoint_sha256=active.checkpoint_sha256, last_round=current)
+        context.state.write("reference.json", ref)
     _save_state(rnd, {
         "round_index": int(rnd.round_index),
         "dataset_key": str(rnd.dataset_key),
@@ -128,7 +179,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         "candidate_id": candidate.candidate_id if candidate else None,
         "evaluation_id": evaluation.evaluation_id if evaluation else None,
         "selected_artifact_id": selected_artifact_id,
-    })
+    }, state_root=state_root)
 
     reason = decision.rationale
     rnd.finish(
@@ -156,4 +207,5 @@ def train(rnd):
 
 
 def predict(sample, model_dir):
-    return FakePredictor().predict(sample, model_dir)
+    config = load_config(os.environ.get("CONTEST_CONFIG"))
+    return build_predictor(config).predict(sample, model_dir)
