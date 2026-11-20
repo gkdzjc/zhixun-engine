@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sys
+from types import ModuleType
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,3 +87,77 @@ def test_round_record_is_written_offline_without_network(tmp_path, monkeypatch):
     assert "candidate" not in path.name
     index = (tmp_path / "records" / "index.jsonl").read_text(encoding="utf-8")
     assert '"final_action": "rollback"' in index
+
+
+def test_online_record_calls_swanlab_sdk(tmp_path, monkeypatch):
+    calls = []
+    module = ModuleType("swanlab")
+
+    def init(**kwargs):
+        calls.append(("init", kwargs))
+        return SimpleNamespace(url="https://swanlab.example/run")
+
+    def log(metrics):
+        calls.append(("log", metrics))
+
+    def finish():
+        calls.append(("finish", None))
+
+    module.init = init
+    module.log = log
+    module.finish = finish
+    monkeypatch.setitem(sys.modules, "swanlab", module)
+    monkeypatch.setenv("SWANLAB_MODE", "online")
+    monkeypatch.setenv("SWANLAB_PROJECT", "zhixun-engine-test")
+
+    stage_bundle = bundle(stage_id="round-0003")
+    active = ActiveModel(
+        task_id=stage_bundle.task_id,
+        checkpoint_uri="previous/checkpoint.npz",
+        checkpoint_sha256="sha256:" + "11" * 32,
+        stage_id="parent-1",
+        activated_at=now_utc(),
+        reason="initial",
+    )
+    diagnosis = SimpleNamespace(
+        to_dict=lambda: {
+            "diagnosis_id": "diag-online",
+            "attempt_id": "attempt-online",
+            "recommendation": "no_update",
+            "current_metrics": {"macro_f1": 0.7},
+        }
+    )
+    decision = SimpleNamespace(
+        to_dict=lambda: {
+            "decision_id": "decision-online",
+            "action": "no_update",
+            "params": {},
+            "rationale": "online logger test",
+        }
+    )
+
+    result = write_round_record(
+        run_id="run-online",
+        dataset_key="A",
+        round_index=3,
+        bundle=stage_bundle,
+        eval_bundle=stage_bundle,
+        active_before=active,
+        diagnosis=diagnosis,
+        decision=decision,
+        candidate=None,
+        evaluation=None,
+        final_action="no_update",
+        selected_artifact_id="parent-1",
+        budget={
+            "limits": {"cpu_seconds": 3600, "tokens": 100, "label_quota": 0},
+            "used": {"cpu_seconds": 0, "tokens": 0, "label_quota": 0},
+            "remaining": {"cpu_seconds": 3600, "tokens": 100, "label_quota": 0},
+        },
+        history_ids=[],
+        model_call_ids=[],
+        output_root=tmp_path / "records",
+    )
+    assert result["status"] == "submitted"
+    assert result["url"] == "https://swanlab.example/run"
+    assert [name for name, _value in calls] == ["init", "log", "finish"]
