@@ -16,6 +16,7 @@ COPY contest_submission.py /opt/zhixun/contest_submission.py
 COPY zhixun_harness /opt/zhixun/zhixun_harness
 COPY member2 /opt/zhixun/member2
 COPY member3 /opt/zhixun/member3
+COPY member5 /opt/zhixun/member5
 COPY vendor /opt/zhixun/vendor
 COPY configs /app/configs
 RUN pip install --no-cache-dir .

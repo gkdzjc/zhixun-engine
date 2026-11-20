@@ -17,7 +17,7 @@ py-modules = ["contest_submission"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["zhixun_harness*", "member2*", "member3*"]
+include = ["zhixun_harness*", "member2*", "member3*", "member5*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

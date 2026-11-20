@@ -23,6 +23,7 @@ from .contracts import ActiveModel, now_utc
 from .errors import StageDataError, DecisionError
 from .fakes import RoundModelGateway
 from .sources import WorkspaceV2Source
+from member5.record import write_round_record
 
 PREDICT_ARGV = ["python3", "/app/harness.py", "predict"]
 
@@ -156,7 +157,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
             selected_artifact_id = submitted["artifact_id"]
             final_action = "promote"
         else:
-            final_action = "keep"
+            final_action = "rollback" if evaluation.gate == "rollback" else "keep"
 
     if context is not None:
         budget.record_usage(cpu_seconds=time.process_time() - cpu_started)
@@ -181,6 +182,23 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         "selected_artifact_id": selected_artifact_id,
     }, state_root=state_root)
 
+    record = write_round_record(
+        run_id=str(rnd.frame.get("run_id", "unknown-run")),
+        dataset_key=str(rnd.dataset_key),
+        round_index=int(rnd.round_index),
+        bundle=bundle,
+        eval_bundle=eval_bundle,
+        active_before=active,
+        diagnosis=diagnosis,
+        decision=decision,
+        candidate=candidate,
+        evaluation=evaluation,
+        final_action=final_action,
+        selected_artifact_id=selected_artifact_id,
+        budget=budget.to_dict(),
+        history_ids=[item["id"] for item in history_records],
+        model_call_ids=list(rnd.call_ids),
+    )
     reason = decision.rationale
     rnd.finish(
         selected_artifact_id=selected_artifact_id,
@@ -199,6 +217,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         "decision": decision,
         "candidate": candidate,
         "evaluation": evaluation,
+        "record": record,
     }
 
 
