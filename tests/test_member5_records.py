@@ -108,7 +108,7 @@ def test_online_record_calls_swanlab_sdk(tmp_path, monkeypatch):
     module.finish = finish
     monkeypatch.setitem(sys.modules, "swanlab", module)
     monkeypatch.setenv("SWANLAB_MODE", "online")
-    monkeypatch.setenv("SWANLAB_PROJECT", "zhixun-engine-test")
+    monkeypatch.setenv("ZHIXUN_SWANLAB_PROJECT", "zhixun-engine-test")
 
     stage_bundle = bundle(stage_id="round-0003")
     active = ActiveModel(
@@ -161,3 +161,5 @@ def test_online_record_calls_swanlab_sdk(tmp_path, monkeypatch):
     assert result["status"] == "submitted"
     assert result["url"] == "https://swanlab.example/run"
     assert [name for name, _value in calls] == ["init", "log", "finish"]
+    assert calls[0][1]["mode"] == "online"
+    assert calls[0][1]["public"] is True

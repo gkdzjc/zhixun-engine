@@ -59,8 +59,12 @@ def _upload_swanlab(record: dict) -> dict:
             f"{record['dataset_key']}-{record['stage_id']}-"
             f"{record['final_action']}-{record['record_id'][:8]}"
         )
+        project = os.environ.get("ZHIXUN_SWANLAB_PROJECT", "zhixun-engine")
         run = swanlab.init(
-            project=os.environ.get("SWANLAB_PROJECT", "zhixun-engine"),
+            mode="online",
+            on_online_error="disabled",
+            public=True,
+            project=project,
             name=experiment_name,
             config={
                 "record_id": record["record_id"],
@@ -81,7 +85,7 @@ def _upload_swanlab(record: dict) -> dict:
         return {
             "mode": "online",
             "status": "submitted",
-            "project": os.environ.get("SWANLAB_PROJECT", "zhixun-engine"),
+            "project": project,
             "experiment_name": experiment_name,
             "url": getattr(run, "url", None),
         }

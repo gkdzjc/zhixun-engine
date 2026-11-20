@@ -66,7 +66,7 @@ export SWANLAB_MODE=offline
 
 ```bash
 export SWANLAB_MODE=online
-export SWANLAB_PROJECT=zhixun-engine
+export ZHIXUN_SWANLAB_PROJECT=zhixun-engine
 export ZHIXUN_GIT_COMMIT="$(git rev-parse HEAD)"
 ```
 
