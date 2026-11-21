@@ -1,0 +1,63 @@
+# 成员 4：工业模型训练与候选生成
+
+本模块实现成员 4 的训练接口：
+
+```python
+train_candidate(bundle, decision, active, budget) -> CandidateModel | None
+```
+
+它从成员 1 验证过的当前父检查点继续训练，产生候选工业模型并返回真实
+`checkpoint.npz` 字节。模块不负责漂移诊断、Qwen 调用、评测、上线或最终状态切换。
+
+## 启用的动作
+
+| 动作 | 数据与训练方式 |
+| --- | --- |
+| `no_update` | 不产生候选 |
+| `finetune` | 从当前父检查点使用当前训练批次续训 |
+| `retrain_full` | 从当前父检查点使用当前完整训练批次续训 |
+| `retrain_recent` | 从当前父检查点使用当前批次末尾 `window_ratio` 比例的数据续训 |
+
+`retrain_full` 不是重新初始化模型。所有训练动作都必须继承平台提供的父检查点。
+
+## 安全约束
+
+- 校验任务类型、输入维度、分类类别顺序和 active 检查点身份。
+- 没有训练标签时拒绝训练。
+- 续训必须沿用父检查点的随机种子。
+- 不修改、不覆盖父检查点。
+- 候选文件在临时目录生成，通过 `CandidateModel.checkpoint_bytes` 交给 Harness。
+- 训练失败抛出 `TrainingError`，由外层保留当前模型。
+
+## 接入
+
+使用配置：
+
+```bash
+CONTEST_CONFIG=configs/harness.member4.json
+```
+
+其中训练组件为：
+
+```json
+{
+  "train_candidate": "member4.trainer:CandidateTrainer"
+}
+```
+
+## 测试
+
+```bash
+python -m pytest -q tests/test_member4_trainer.py
+```
+
+测试覆盖真实 A/B/C 官方检查点、不更新、近期窗口、父检查点保护、哈希校验、
+无标签、任务/维度/类别不匹配、seed 不一致和 CPU 预算不足。
+
+## 当前限制
+
+- 训练成本估算仍是保守开发值，后续需要用 2 核、4 GiB 沙箱下的 A/B/C 真实
+  运行数据重新标定。
+- `retrain_full` 使用当前训练 bundle；平台是否向当前容器提供更早历史训练数据，
+  应以正式数据合同为准。
+- 团队集成分支仍需从 SDK 1.0.2 升级到 1.0.4，并更新分块上传测试宿主。
