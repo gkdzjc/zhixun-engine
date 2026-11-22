@@ -9,22 +9,60 @@
 ```
 
 系统既支持对工业模型进行持续训练，也支持通过大模型智能体与 Harness
-自动选择优化策略。所有训练、调整和评估实验都需要记录到 SwanLab。
+自动选择优化策略。每轮训练和评估都会生成本地 JSON 审计记录；需要在线
+实验记录时再上传 SwanLab。
 
-> 当前状态：官方数据包与选手 Harness SDK 1.0.4 已到位；成员 1 的控制面和
-> 成员 2–5 的全部流水线接口已完成代码集成并通过本地测试。评分细节和隐藏集仍以平台
-> 规则为准。
+## 当前系统现状
 
-## 新手先理解三个工具
+更新时间：2026-11-22。
+
+| 部分 | 当前状态 | 说明 |
+| --- | --- | --- |
+| 官方 SDK | 已完成 | `contest_harness 1.0.4`，支持 `chunked-v1` 分块上传 |
+| 成员 1：控制面 | 已完成 | `describe / train / predict`、数据适配、预算、状态、候选提交 |
+| 成员 2：漂移诊断 | 已完成 | 指标退化、PSI/KS、工况和输入范围变化诊断 |
+| 成员 3：模型决策 | 代码已完成 | 解析并严格校验 Qwen 动作与参数；平台真实调用尚待试运行 |
+| 成员 4：工业模型训练 | 已完成 | 从平台父检查点续训，支持微调和近期窗口重训 |
+| 成员 5：评测与门控 | 已完成 | 当前/候选模型对比、上线或保留、轮次审计记录 |
+| 本地验证 | 已通过 | `120 passed` |
+| Linux/amd64 镜像 | 待验收 | 当前开发机没有 Docker，尚未生成正式镜像 |
+| 平台正式评测 | 待进行 | 尚未执行真实 Qwen 调用、10 轮闭环和隐藏集评测 |
+
+系统镜像默认使用 `configs/harness.full.json`，运行时链路为：
+
+```text
+/app/harness.py
+→ contest_submission.train(rnd)
+→ round_runner
+→ member2 漂移诊断
+→ member3 Qwen 决策与参数校验
+→ member4 工业模型续训
+→ member5 候选评测与上线门控
+→ submit_candidate / save_state / finish
+```
+
+本地 A 包集成轮已经跑通真实诊断、真实工业模型训练和真实验证门控：
+
+```text
+Macro-F1：0.7140 → 0.7257
+候选模型：promote
+Artifact：model-2
+```
+
+该轮使用测试宿主模拟 Qwen 返回决策 JSON，没有消耗平台额度；模型训练、评测、
+候选上传和轮次记录都是实际执行的。它不是平台正式分数。
+
+## 运行中涉及的工具
 
 | 工具 | 作用 | 不是什么 |
 | --- | --- | --- |
 | Git / GitHub | 保存代码、配置和修改历史，方便多人协作与回滚 | 不负责训练模型 |
-| PyTRiO | 提供远程大模型训练和推理算力 | 不会自动替我们完成比赛系统 |
+| `contest_harness` SDK | 平台与参赛镜像之间的协议适配层 | 不负责训练，也不提供官方分数 |
+| PyTRiO / 平台模型网关 | 提供 Qwen 等大模型调用能力 | 不会自动决定训练策略 |
 | SwanLab | 记录指标、参数、日志和实验链接 | 不负责训练或提供模型算力 |
 
-本地程序负责数据处理、训练控制、评估和上线决策；PyTRiO 负责执行远端
-计算；SwanLab 负责保存实验过程。三者是配合关系。
+工业模型的训练和推理在参赛容器内使用 CPU 完成；Qwen 决策通过平台模型网关
+调用。每轮还会保存本地 JSON 审计记录，SwanLab 在线记录由环境变量控制。
 
 ## 开发环境基线
 
@@ -32,7 +70,7 @@
 - 项目管理：Git + 私有 GitHub 仓库
 - 代码编辑器：Visual Studio Code
 - 实验记录：SwanLab
-- 远端训练与推理：PyTRiO
+- Qwen 访问：平台模型网关；PyTRiO SDK 作为可选账户和调试工具
 - 支持 macOS、Windows 原生环境和 Windows + WSL2 开发
 - 不要求成员本地拥有 NVIDIA GPU
 
@@ -41,8 +79,8 @@
 
 ## Windows 兼容性
 
-模型的前向传播、反向传播和推理在 PyTRiO 云端执行，因此开发和运行 Harness
-不要求本地拥有 NVIDIA GPU。
+工业模型使用 NumPy 在参赛容器内运行，不需要 NVIDIA GPU。Qwen 由平台模型
+网关调用，Python 业务代码本身也没有 CUDA 依赖。
 
 需要保证兼容的是 Windows 成员本地运行的部分：
 
@@ -91,7 +129,7 @@ PowerShell，进入项目目录：
 cd zhixun-engine
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+python -m pip install --upgrade pip setuptools wheel
 ```
 
 确认解释器：
@@ -113,9 +151,9 @@ where.exe python
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 
-Windows 原生环境可以调用 PyTRiO 远端训练。正式提交前必须在组委会公布的
-基础镜像或运行环境中完成端到端验证；在官方说明发布前，不能推定评测环境
-一定是某个操作系统。
+Windows 原生环境可以运行 Python 测试和调用平台模型网关。正式 Docker 镜像
+必须按平台要求构建为 Linux/amd64；Windows 成员建议通过 WSL2 或 Linux 构建机
+完成镜像验收。
 
 ### 跨平台开发规则
 
@@ -167,9 +205,16 @@ flowchart LR
 │   ├── orchestrator.py    # 本地两阶段主循环
 │   ├── round_runner.py    # 官方一轮 train(rnd) 适配
 │   └── platform.py        # 平台适配器导出
+├── member2/               # 漂移诊断、信号和固定规则兜底
+├── member3/               # Qwen 决策、回复解析和严格参数校验
+├── member4/               # 工业模型续训和候选生成
+├── member5/               # 候选评测、上线门控和实验记录
 ├── app/harness.py         # 官方入口，复制为 /app/harness.py
 ├── contest_submission.py  # 官方选手模块 train / predict
-├── configs/               # 不含密钥的实验配置
+├── configs/
+│   ├── harness.full.json  # 正式全系统配置
+│   ├── harness.member*.json # 各模块独立调试配置
+│   └── dev/               # 本地开发覆盖配置
 ├── scripts/               # 启动、验证、打包脚本
 ├── tests/                 # 单元测试、协议测试与夹具
 ├── docs/                  # 接口契约、参考实现与规格
@@ -199,7 +244,7 @@ macOS、Linux 或 WSL：
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
+python -m pip install --upgrade pip setuptools wheel
 ```
 
 确认当前使用的是项目环境：
@@ -216,55 +261,81 @@ Windows PowerShell 原生环境：
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+python -m pip install --upgrade pip setuptools wheel
 python --version
 where.exe python
 ```
 
 路径中应该包含 `.venv\Scripts\python.exe`。
 
-### 3. 安装当前平台依赖
-
-开发阶段的基础依赖为：
+### 3. 安装项目与官方 SDK
 
 ```bash
-python -m pip install swanlab pytrio jupyterlab ipykernel
+python -m pip install -e ".[dev]"
+python -m pip install ./contest-harness-sdk-1.0.4.tar.gz
 ```
 
-如项目后续提供 `requirements.txt` 或 `pyproject.toml`，应以锁定版本为准。
+本地单元测试不需要先登录 PyTRiO 或 SwanLab，也不会访问隐藏数据。
 
-### 4. 登录平台
-
-SwanLab：
+### 4. 运行全部测试
 
 ```bash
+python -m pytest -q
+```
+
+当前基线应为：
+
+```text
+120 passed
+```
+
+只运行全系统接口和 A 包真实训练链路：
+
+```bash
+python -m pytest -q tests/test_full_system.py
+```
+
+该测试会组合成员 2–5，使用官方 A 包父检查点训练 1 个 epoch，比较父模型和
+候选模型，并验证候选被门控接纳。Qwen 回复由测试宿主模拟，不消耗额度。
+
+### 5. 检查官方镜像入口
+
+macOS、Linux 或 WSL：
+
+```bash
+CONTEST_CONFIG=configs/harness.full.json PYTHONPATH=. \
+  python app/harness.py describe
+```
+
+Windows PowerShell：
+
+```powershell
+$env:CONTEST_CONFIG = "configs/harness.full.json"
+$env:PYTHONPATH = "."
+python app/harness.py describe
+```
+
+应输出：
+
+```json
+{"protocol":"contest.harness.workspace.v2","model_access":"host_gateway_rpc","sdk":"contest_harness","sdk_version":"1.0.4","tasks":["classification","regression"]}
+```
+
+`train` 不能直接在空终端启动；平台必须通过 stdin 注入本轮 `start` 帧。
+
+### 6. 可选：连接实验平台
+
+只有需要在线实验记录或测试个人模型账号时才执行：
+
+```bash
+python -m pip install swanlab pytrio
 swanlab login
 swanlab verify
-```
-
-PyTRiO：
-
-```bash
 trio login
 ```
 
-API Key 只能保存在本地开发环境，禁止提交、截图或发送给他人。
-
-### 5. 验证环境
-
-SwanLab 连通性测试：
-
-```bash
-python swanlab_smoke_test.py
-```
-
-PyTRiO 只读连接测试：
-
-```bash
-python -c "import pytrio as trio; print(trio.ServiceClient().get_supported_models())"
-```
-
-连接测试不要提交训练任务，避免误消耗额度。
+API Key 只能保存在平台密钥栏或本地环境变量中，禁止提交、截图或发送给他人。
+镜像中的轮次记录默认离线；设置 `SWANLAB_MODE=online` 才会尝试上传 SwanLab。
 
 ## 团队协作
 
@@ -439,8 +510,8 @@ swanlab.finish()
 ```
 
 上面的 `train_one_step()` 和 `evaluate_current_model()` 只是接口示意，需要根据
-官方数据和评测 SDK 实现。如果使用 PyTRiO 进行远端训练，本地代码负责构造
-请求和控制流程，PyTRiO 执行远端计算，SwanLab 记录训练指标；三者不能混为一谈。
+官方数据和评测 SDK 实现。工业模型的训练和推理在本项目中由 NumPy CPU 执行；
+如果额外使用 PyTRiO，它只承担其他大模型训练或推理任务，不替代工业模型训练。
 
 每次实验至少记录以下内容：
 
@@ -463,21 +534,86 @@ swanlab.finish()
 - 在多个随机种子或稳定窗口中结果不出现明显退化。
 - 单位增益所消耗的算力、Token 和标注预算在限制内。
 - 新模型失败或超时时能够自动回滚到上一个稳定版本。
-- 所有训练、调整和评估过程均已写入 SwanLab。
+- 每轮都有本地 JSON 审计记录；需要在线验收时，SwanLab 状态为已提交。
 
 如果候选模型没有超过当前最佳版本，应保留原有模型并记录失败原因。不要删除
 失败实验记录，因为它们能说明技术路线选择和成本控制。
 
-## 当前开发顺序
+## 下一阶段团队行动计划
 
-1. 核对官方数据包与 Harness SDK 1.0.4 的版本、入口和平台规则。
-2. 跑通官方静态基线，保存基线分数和资源消耗。
-3. 建立数据适配层和可复现的评价流程。
-4. 实现漂移监测和诊断。
-5. 实现至少一条自动优化路径。
-6. 加入候选模型评估、上线和回滚机制。
-7. 在断网和资源限制下验证无人干预闭环。
-8. 按官方规范制作系统镜像和系统运行说明。
+代码接口已经完成，接下来重点是镜像、真实平台调用和实验证据。建议按以下顺序：
+
+### 第一步：合并后的基线验收
+
+1. 所有成员从最新 `main` 创建自己的新工作分支。
+2. 在空白虚拟环境重新执行安装和全部测试。
+3. 确认 `git status` 没有密钥、数据、checkpoint、SwanLab 日志或训练输出。
+4. 用同一个提交运行 `describe`，确认 SDK 版本和分类/回归任务声明一致。
+
+### 第二步：生成 Linux/amd64 镜像
+
+在一台有 Docker 的 Linux 或 WSL2 机器上：
+
+```bash
+docker build --platform linux/amd64 -t zhixun-harness:0.1.0 .
+docker run --rm zhixun-harness:0.1.0 describe
+docker save -o zhixun-harness-0.1.0.tar zhixun-harness:0.1.0
+```
+
+镜像应使用非 root 用户运行，只依赖镜像内文件；不要把本地 `.env`、API Key、
+官方数据或训练产物打进镜像。上传文件必须是 `docker save` 生成的单个未压缩
+Linux/amd64 tar，而不是源码 ZIP。
+
+### 第三步：平台最小试运行
+
+先不要直接做十轮实验。第一轮只验证接口：
+
+1. 平台能启动镜像并完成 `describe`。
+2. 每轮只发生一次真实 Qwen 调用，并返回有效 `call_id`。
+3. 父检查点摘要校验通过。
+4. 状态上传、预测逐行输出和轮次记录正常。
+5. 即使选择 `no_update`，也必须提交真实模型调用回执和决策理由。
+
+最小试运行通过后，再做一次真实 `finetune` 或 `retrain_full`，检查候选上传、
+公开验证指标、门控结果、SwanLab 记录和下一轮父产物是否一致。
+
+### 第四步：A、B、C 三类任务分别验收
+
+每个数据包至少完成：
+
+1. 官方静态父模型评分。
+2. 不更新策略。
+3. 一次真实续训策略。
+4. 候选退化时保留父模型。
+5. 后续批次继续使用平台选中的父产物。
+
+不要根据 A 包的结论直接推定 B、C 也有相同收益；任务类型、指标方向和数据
+维度都从本轮 `rnd.task` 读取，不能用数据包字母写死。
+
+### 第五步：完成十轮闭环和证据
+
+平台当前按数据集进行多轮优化。团队应至少完成：
+
+- 三次“读取历史 → 实验 → 根据结果决定”的完整记录；
+- A/B/C 各类任务的指标、成本和失败原因；
+- 至少一个不更新、一个采纳、一个拒绝或回滚案例；
+- 每轮对应的本地 JSON、SwanLab 记录和模型调用回执；
+- 十轮结束后对平均指标、最差批次和累计成本的分析。
+
+正式提交前保留足够试运行次数，不要反复提交尚未修复的同一镜像。
+
+### 成员分工
+
+| 责任 | 下一步 |
+| --- | --- |
+| 成员 1 / 队长 | Linux/amd64 镜像、`describe`、协议测试、平台试运行和最终集成 |
+| 成员 2 | 标定 A/B/C 漂移阈值，整理每轮漂移证据和误报/漏报 |
+| 成员 3 | 验证真实 Qwen 调用、提示词、回退策略和决策审计 |
+| 成员 4 | 比较 `finetune`、近期窗口和全量续训，记录 F1/RMSE 与 CPU 成本 |
+| 成员 5 | 统一门控、SwanLab、混淆矩阵、轮次对比和最终验收表 |
+
+每完成一步都应通过 Pull Request 合并到 `main`，并在提交说明中写明实验编号、
+代码版本、数据版本、指标和结论。
 
 ## 镜像上传与失败排查
 
@@ -859,11 +995,13 @@ printf '%s\n' '{"task":"classification","inputs":{"x":1}}' \
 ### 构建镜像
 
 ```bash
-docker build -t zhixun-harness:0.1.0 .
+docker build --platform linux/amd64 -t zhixun-harness:0.1.0 .
+docker run --rm zhixun-harness:0.1.0 describe
 ```
 
 镜像内含官方 SDK、本包和 `contest_submission.py`，以非 root 用户运行，
-入口为 `python3 /app/harness.py`。
+入口为 `python3 /app/harness.py`，并默认设置
+`CONTEST_CONFIG=/app/configs/harness.full.json`。
 
 ### 假实现与真实实现的边界
 
@@ -875,8 +1013,8 @@ docker build -t zhixun-harness:0.1.0 .
 - 假评测返回常数指标；
 - 假预测返回合法但无意义的输出。
 
-它们只用于验证控制面，不代表分数。成员 2–5 按
-`docs/interface-contract.md` 替换对应实现即可，不需要改编排器。
+它们只用于验证控制面，不代表分数。正式的 `configs/harness.full.json`
+已经注册成员 2–5 的真实实现，不会加载这些假实现。
 
 ## 安全与合规
 
@@ -889,13 +1027,15 @@ docker build -t zhixun-harness:0.1.0 .
 
 ## 当前限制
 
-- SDK 与公开数据投影已明确，但隐藏集和评分细节仍以平台规则为准，因此算法
-  代码暂不锁定。
-- 镜像须用 `docker save` 导出为归档上传。模型产物须符合 `checkpoint.npz`
-  交付约定；SDK 1.0.4 的分块上传上限以 `rnd.limits` 为准。
-- PyTRiO 校选赛阶段没有官方额度，获取账号后不要随意提交训练任务。
-- macOS 或 Windows 本地环境只用于开发；正式评测使用组委会统一、离线的
-  运行环境，其操作系统、架构和镜像规范尚未在现有赛题规则中明确。
+- 当前开发机没有 Docker，尚未生成和启动正式的 Linux/amd64 镜像。
+- 本地测试使用模拟宿主返回 Qwen 决策；真实平台模型调用和回执尚未验收。
+- 隐藏集、正式评分细节和 10 轮稳定性仍以测评平台为准。
+- 镜像须用 `docker save` 导出为单个未压缩 Linux/amd64 tar。模型产物须符合
+  `checkpoint.npz` 交付约定；SDK 1.0.4 的分块上传上限以 `rnd.limits` 为准。
+- 平台沙箱当前约 2 CPU、4 GiB 内存；成员 4 的成本估算仍需用真实运行数据
+  标定。
+- SwanLab 在线上传需要本地或平台密钥；没有配置时只写本地 JSON，不应把本地
+  记录冒充为已上传的在线实验。
 
 ## 相关平台
 
