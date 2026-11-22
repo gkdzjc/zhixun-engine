@@ -1,0 +1,2055 @@
+From ca28cead3608764d5152dde05745b47afdc2a9ba Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 19 Nov 2026 03:23:58 -0500
+Subject: [PATCH 7/7] =?UTF-8?q?feat(member2):=20=E5=9B=9E=E5=BD=92?=
+ =?UTF-8?q?=E9=98=88=E5=80=BC=E5=9C=A8=20C-MAPSS=20=E4=B8=8A=E6=A0=87?=
+ =?UTF-8?q?=E5=AE=9A=EF=BC=8C=E7=A9=BA=E9=97=B2=E8=BD=BB=E9=87=8F=E7=BB=AD?=
+ =?UTF-8?q?=E8=AE=AD=EF=BC=8C=E8=B6=85=E8=8C=83=E5=9B=B4=E5=8F=AA=E5=9C=A8?=
+ =?UTF-8?q?=E5=88=9B=E6=96=B0=E9=AB=98=E6=97=B6=E8=A7=A6=E5=8F=91?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- member2/simulate_rul.py：C-MAPSS 漂移流（FD001 -> FD003 -> FD002 -> FD004，按发动机划分），
+  初始模型只在一半 FD001 上训练
+- 回归阈值 5%/15% -> 10%/30%：不同批发动机之间无漂移时 RMSE 也差 5-15%
+- 无漂移且 CPU 预算剩一半以上时轻量续训 5 轮（IDLE_LIGHT_UPDATE，有验证门控把关）
+- clip_rate 只在超过以往各轮最高值时触发（标准化冻结，高比例可能是长期状态）
+- 结果（3 种子）：C 平均 RMSE 63.45（每轮都更新 63.46），训练少 35%；A 平均 F1 0.952（相同），训练少 8%
+- member2/results/ 保存逐轮结果；README 更新；新增 2 项测试
+
+python -m pytest -q：96 passed, 8 skipped；镜像验收 7 passed
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019vExMgUb3WDz2wLKwd9mdk
+---
+ member2/README.md                             |  79 +-
+ member2/drift.py                              |  34 +-
+ member2/results/cmapss_c_3seeds.json          | 611 ++++++++++++++
+ .../cmapss_c_3seeds_no_idle_update.json       | 761 ++++++++++++++++++
+ member2/results/uci_a_3seeds.json             |  46 +-
+ member2/simulate_rul.py                       | 215 +++++
+ tests/test_member2.py                         |  31 +-
+ "\345\267\262\345\256\214\346\210\220.md"     |   6 +-
+ 8 files changed, 1730 insertions(+), 53 deletions(-)
+ create mode 100644 member2/results/cmapss_c_3seeds.json
+ create mode 100644 member2/results/cmapss_c_3seeds_no_idle_update.json
+ create mode 100644 member2/simulate_rul.py
+
+diff --git a/member2/README.md b/member2/README.md
+index e2ab231..89251cb 100644
+--- a/member2/README.md
++++ b/member2/README.md
+@@ -5,7 +5,7 @@
+ | `drift.py` | `DriftDiagnoser`，实现 `Pipeline.diagnose`，输出诊断报告 `Diagnosis` |
+ | `rules.py` | `RuleDecider`，实现 `Pipeline.decide`。这是临时决策规则，等成员 3 的大模型决策接入后替换；`decision_from_diagnosis()` 可以留给成员 3 作兜底 |
+ | `signals.py` | 各种漂移信号的计算，都是纯 NumPy 函数 |
+-| `simulate.py` | 开发用：用 UCI 气体数据的 10 批，按真实接口完整重放一遍 |
++| `simulate.py`、`simulate_rul.py` | 开发用：按真实接口重放漂移流，前者用 UCI 气体数据（A 任务），后者用 C-MAPSS（C 任务）。`results/` 里是三个种子的结果 |
+ 
+ ## 怎么启用
+ 
+@@ -30,12 +30,20 @@
+ - 分类任务看 Macro-F1 掉了多少：$\Delta = m_{\text{ref}} - m_{\text{now}}$；
+ - 回归任务看 RMSE 涨了百分之几：$\Delta = (m_{\text{now}} - m_{\text{ref}}) / m_{\text{ref}}$。
+ 
+-| $\Delta$ | 严重程度 | 建议 `recommendation` | 建议训练轮数 |
+-|---|---|---|---|
+-| $> 0.15$ | `severe` | `retrain_full` | 20 |
+-| $0.05 \sim 0.15$ | `mild` | `finetune` | 20 |
+-| $\le 0.05$ | `none` | `no_update`（输入大量超出训练范围或出现新工况时，给 `finetune` 5 轮） | 0 / 5 |
+-| 算不出来 | `unknown` | `investigate`（临时规则会把它当作不更新） | 0 |
++| 严重程度 | 分类（Macro-F1 绝对下降） | 回归（RMSE 相对上升） | 建议 `recommendation` | 建议训练轮数 |
++|---|---|---|---|---|
++| `severe` | $> 0.15$ | $> 30\%$ | `retrain_full` | 20 |
++| `mild` | $0.05 \sim 0.15$ | $10\% \sim 30\%$ | `finetune` | 20 |
++| `none` | $\le 0.05$ | $\le 10\%$ | 见下面三条 | 5 或 0 |
++| `unknown` | 算不出来 | 算不出来 | `investigate`（临时规则会把它当作不更新） | 0 |
++
++`none` 的时候：
++
++- 输入超出训练范围的比例**创下新高**，或者出现训练时没见过的运行工况：`finetune` 5 轮；
++- 否则，CPU 预算还剩一半以上：照样 `finetune` 5 轮（开关是 `IDLE_LIGHT_UPDATE`）。有验证门控把关，更差的候选不会被换上。这在 C 任务上让 RMSE 和「每轮都更新」持平，在 A 任务上没有影响，见下文实验；
++- 预算紧张：`no_update`。
++
++回归阈值是在 C-MAPSS 漂移流上标定的。不同批发动机之间，即使没有漂移，RMSE 也会差 5–15%，所以 5% 太容易误触发。
+ 
+ 成绩的来源：
+ 
+@@ -58,7 +66,7 @@ CPU 预算用完时，一律给 `no_update`。
+ | `top_features` | 变化最大的 5 个特征，带上「平移了几个标准差」。A 任务会翻译成「传感器 N·特征类型」 |
+ | `worst_sensors` | A 任务：变化最大的 3 个传感器 |
+ | `regime_tv`、`unseen_regime_share` | C 任务：各运行工况的占比变了多少，以及有多少新数据落在训练时没见过的工况里 |
+-| `clip_rate` | 新数据里超出模型标准化范围（±10）的比例 |
++| `clip_rate`、`clip_increase` | 新数据里超出模型标准化范围（±10）的比例，以及它比以往各轮最高值多出多少。标准化参数在第一次训练时就固定了，比例高可能是长期状态，只有创下新高才算新情况 |
+ | `conf_drop` / `pred_psi` | 模型预测置信度的下降（分类），或预测值分布的变化（回归） |
+ | `label_shift` | 标签或目标值分布的变化 |
+ 
+@@ -110,7 +118,7 @@ CPU 预算用完时，一律给 `no_update`。
+ 
+ | 文件 | 内容 |
+ |---|---|
+-| `history.json` | 最近 30 轮的严重程度、成绩下降、PSI 和建议；报告里的 `trend` 取自这里 |
++| `history.json` | 最近 30 轮的严重程度、成绩下降、PSI、超范围比例和建议；报告里的 `trend` 和 `clip_increase` 都取自这里 |
+ | `first_seen.json` | 每个检查点第一次被成员 2 见到时的成绩，作为它以后的参考成绩 |
+ 
+ ## 临时决策规则（`RuleDecider`）
+@@ -130,31 +138,66 @@ CPU 预算用完时，一律给 `no_update`。
+ 
+ ## 实验结果
+ 
+-模拟方法：UCI 第 2–10 批依次作为第 1–9 轮。每批随机对半分，一半公开（再按 70/30 分成训练和验证），一半当作隐藏测试集，只用来打分。全部走真实接口：官方数据路径、新数据标记、状态目录、本诊断、本规则、官方 MLP 续训，再加一道验证门控。分数是隐藏集上的 Macro-F1，$G$ 的参考上界用「每轮都更新」近似。
++两条模拟流都走真实接口：官方数据路径、新数据标记、状态目录、本诊断、本规则、官方 MLP 续训，再加一道验证门控，候选比当前模型好才换上。每条流都跑了 3 个随机种子。
+ 
+-| 策略 | 平均 F1（3 个种子） | 每个种子 | 最差一轮* | 平均 $G$ | 训练轮数 |
++### A 任务：UCI 气体漂移
++
++UCI 第 2–10 批依次作为第 1–9 轮。每批随机对半分，一半公开（再按 70/30 分成训练和验证），一半当作隐藏测试集，只用来打分。分数是隐藏集上的 Macro-F1，$G$ 的参考上界用「每轮都更新」近似。
++
++| 策略 | 平均 F1 | 每个种子 | 最差一轮* | 平均 $G$ | 训练轮数 |
+ |---|---|---|---|---|---|
+ | 永不更新 | 0.433 | 0.437 / 0.429 / 0.434 | 0.191 | 0 | 0 |
+ | 每轮都更新 | 0.952 | 0.975 / 0.950 / 0.932 | 0.850 | 1 | 180 |
+-| **成员 2** | **0.951** | 0.974 / 0.949 / 0.929 | **0.852** | **0.994** | **160** |
++| **成员 2** | **0.952** | 0.975 / 0.948 / 0.933 | **0.856** | **0.996** | **165** |
++
++\* 三个种子各自最差一轮的平均值。
+ 
+-\* 三个种子各自最差一轮的平均值。三个种子里最差的单轮，两种更新策略都是 0.815。完整的逐轮结果在 `results/uci_a_3seeds.json`。
++- A 任务几乎每批都有严重漂移，所以能省的训练量不多（8%）。
++- 调参记录：第一版规则对轻度下降只续训 10 轮。结果在种子 2 上，3 次轻度下降里有 2 次候选被门控挡下，平均 F1 只有 0.937。改成 20 轮后才是上表的结果。
++- 一次诊断用时 0.03–0.13 秒。
+ 
+-- 唯一跳过更新的是第 4 轮（第 5 批）。这一轮当前模型的成绩没有下降，跳过是对的。
+-- 一次诊断在 0.03–0.13 秒之间（A 任务，1 万多行）。
+-- 官方 C 包（训练集加验证集共 13.6 万行）上：一次诊断 0.31 秒，峰值内存 311 MB（包括读数据）。算出的当前 RMSE 是 52.87，和官方基线 52.9 一致。
+-- 调参记录：第一版规则对轻度下降只续训 10 轮。结果在种子 2 上，3 次轻度下降里有 2 次候选被门控挡下，平均 F1 只有 0.937。改成 20 轮后才是上表的结果。轻度阈值从 0.05 改到 0.03 没有区别。
++### C 任务：C-MAPSS 涡扇发动机
++
++官方 C 检查点是用 FD001–FD004 全部数据训练的，对它来说没有漂移。所以这里从一个**只在一半 FD001 发动机上训练**的模型出发（官方结构和超参数），依次收到：
++
++FD001 剩下的一半 → FD003 分 2 段 → FD002 分 3 段 → FD004 分 3 段，共 9 轮。
++
++FD003 多了一种故障模式，FD002 有 6 种运行工况，FD004 两者都有。各子集的第 2、3 段属于「没有新漂移」的轮次。所有划分都**按发动机**进行：同一台发动机的数据前后相关，按行划分会把答案泄漏给测试集。分数是隐藏集上的 RMSE，越低越好。
++
++| 策略 | 平均 RMSE | 每个种子 | 最差一轮 | 平均 $G$ | 训练轮数 |
++|---|---|---|---|---|---|
++| 永不更新 | 76.10 | 74.36 / 79.59 / 74.37 | 107.6 | 0 | 0 |
++| 每轮都更新 | 63.46 | 60.97 / 67.26 / 62.16 | 81.9 | 1 | 135 |
++| **成员 2（阈值 10%，空闲时轻量续训）** | **63.45** | 60.93 / 66.60 / 62.83 | **81.8** | 0.958 | **88**（−35%） |
++| 成员 2（阈值 5%，空闲时轻量续训） | 63.39 | 61.06 / 66.60 / 62.50 | 82.1 | 0.970 | 98 |
++| 成员 2（阈值 10%，空闲时不更新） | 64.30 | 61.72 / 66.61 / 64.57 | 81.7 | 0.846 | 57（−58%） |
++
++- 三个真正的漂移点都抓到了：
++  - FD003 进来：RMSE 涨了 93%；
++  - FD002 进来：RMSE 涨了 151%，85% 的新数据落在没见过的工况里；
++  - FD004 进来：RMSE 涨了 23%。
++- 空闲时轻量续训的两种做法对比：开启时 RMSE 和每轮都更新持平；关闭时训练再省一半，代价是 RMSE 高 1.3%。默认开启。CPU 预算紧张时，规则会自动停掉它。
++- 在官方 C 包上（训练集加验证集共 13.6 万行）：一次诊断 0.31 秒，峰值内存 311 MB（包括读数据）。算出的当前 RMSE 是 52.87，和官方基线 52.9 一致。
++- 过程中修掉的问题：标准化参数在 FD001 上就固定了，从 FD002 起约 65% 的输入一直超出范围。第一版规则因此每轮都触发轻量续训。现在只有超范围比例创下新高才算新情况。
++
++完整的逐轮数据在 `results/` 里：
++
++- `uci_a_3seeds.json`
++- `cmapss_c_3seeds.json`
++- `cmapss_c_3seeds_no_idle_update.json`
+ 
+ 复现命令：
+ 
+ ```sh
+ python -m member2.simulate --raw-dir "<…>/gas+sensor+array+drift+dataset/Dataset" \
+        --package cpu-a-guide-20261110-v1 --seeds 0 1 2
++python -m member2.simulate_rul --package cpu-c-guide-20261110-v1 --seeds 0 1 2 --mild 0.05 0.1
+ ```
+ 
+ ## 局限
+ 
+-- A 任务几乎每批都有严重漂移，能省的算力不多，只省了 11%。B、C 任务漂移比较平缓，规则能省得更多，但回归任务的阈值（RMSE 上升 5% / 15%）还没在 B、C 上标定。
++- **B 任务（轴承）没有单独标定。** 官方数据只有 12 个轴承、3 种工况，按轴承划分公开集和隐藏集后，每段只剩一两个轴承，标定结果不可信。B 和 C 同属回归，暂时沿用 C 的阈值。
++- A 任务几乎每批都有严重漂移，能省的算力不多，只省了 8%。
+ - 第一轮只能用训练集上的成绩作参考，偏乐观，第一轮更容易判为严重。
+ - 回滚建议目前不由成员 2 给出：判断「上一个版本是否更好」需要把它取回来重新评估，这一步交给成员 4、5 的门控更合适。
+ 
+diff --git a/member2/drift.py b/member2/drift.py
+index 7032abd..9c7bc6f 100644
+--- a/member2/drift.py
++++ b/member2/drift.py
+@@ -49,6 +49,13 @@ TH = {
+     "regime_tv": 0.20,
+     "conf_drop": 0.05,
+ }
++# Regression (relative rise of RMSE), calibrated on a C-MAPSS stream (member2/README.md):
++# engine-to-engine noise moves RMSE by 5-15 % without any drift, so 5 % triggered too often.
++TH_REGRESSION = {"perf_mild": 0.10, "perf_severe": 0.30}
++# No drift but plenty of CPU left: still retrain lightly (the validation gate keeps a worse
++# candidate from going live).  On C-MAPSS this lowered RMSE; on UCI it changed nothing.
++IDLE_LIGHT_UPDATE = True
++IDLE_MIN_CPU_SHARE = 0.5
+ EPOCHS_HINT = {"severe": 20, "mild": 20, "light": 5}   # mild=10 was too little on UCI: the gate rejected 2 of 3 candidates
+ 
+ 
+@@ -118,11 +125,12 @@ class DriftDiagnoser:
+         if current_source == "member2_validation":
+             self.remember_first_seen(metric, current)
+         primary = drop if drop is not None else drop_new
++        perf_th = TH_REGRESSION if task == "regression" else TH
+         if primary is None:
+             severity = "unknown"
+-        elif primary > TH["perf_severe"]:
++        elif primary > perf_th["perf_severe"]:
+             severity = "severe"
+-        elif primary > TH["perf_mild"]:
++        elif primary > perf_th["perf_mild"]:
+             severity = "mild"
+         else:
+             severity = "none"
+@@ -154,8 +162,11 @@ class DriftDiagnoser:
+                 cov["regime_tv"] = regime["regime_tv"]
+                 cov["unseen_regime_share"] = regime["unseen_regime_share"]
+             if model is not None:
+-                z = (b - model.mean) / model.scale
+-                cov["clip_rate"] = float(np.mean(np.abs(z) >= 10))
++                cov["clip_rate"] = float(np.mean(np.abs((b - model.mean) / model.scale) >= 10))
++                # The normalisation is frozen at the first training set, so a high rate can be a
++                # permanent state.  Only a rise above every rate seen in earlier rounds is news.
++                seen = [h.get("clip_rate") for h in self._state("history.json", []) if h.get("clip_rate") is not None]
++                cov["clip_increase"] = cov["clip_rate"] - (max(seen) if seen else 0.0)
+                 out_a, out_b = model.predict(a), model.predict(b)
+                 if task == "classification":
+                     cov["conf_drop"] = float(out_a.max(1).mean() - out_b.max(1).mean())
+@@ -170,7 +181,7 @@ class DriftDiagnoser:
+ 
+         covariate = bool(cov) and (
+             cov.get("psi_mean", 0) > TH["psi_mean"] or cov.get("ks_frac_sig", 0) > TH["ks_frac"]
+-            or cov.get("clip_rate", 0) > TH["clip_rate"] or cov.get("label_shift", 0) > TH["label_shift"]
++            or cov.get("clip_increase", 0) > TH["clip_rate"] or cov.get("label_shift", 0) > TH["label_shift"]
+             or cov.get("regime_tv", 0) > TH["regime_tv"] or cov.get("unseen_regime_share", 0) > 0.05)
+         degraded = severity in ("mild", "severe")
+         if degraded and covariate:
+@@ -187,9 +198,11 @@ class DriftDiagnoser:
+         # --- 3. budget and recommendation ----------------------------------------------------
+         remaining = {k: (UNLIMITED if v is None else float(v)) for k, v in budget.remaining().items()}
+         exhausted = budget.exhausted() if hasattr(budget, "exhausted") else []
+-        recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source)
++        cpu_limit = (getattr(budget, "limits", {}) or {}).get("cpu_seconds")
++        cpu_share_left = None if not cpu_limit else remaining["cpu_seconds"] / cpu_limit
++        recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left)
+ 
+-        score = max(0.0, primary) / TH["perf_severe"] if primary is not None else \
++        score = max(0.0, primary) / perf_th["perf_severe"] if primary is not None else \
+             cov.get("psi_mean", 0.0) / TH["psi_mean"]
+         history = self._remember(ctx, severity, primary, cov, recommendation)
+ 
+@@ -269,19 +282,21 @@ class DriftDiagnoser:
+         return None, "none"
+ 
+     @staticmethod
+-    def _recommend(severity, cov, exhausted, ref_source):
++    def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None):
+         if "cpu_seconds" in exhausted:
+             return "no_update", 0, "CPU 预算已用完，保持当前模型"
+         if severity == "severe":
+             return "retrain_full", EPOCHS_HINT["severe"], "成绩明显下降（超过严重阈值），用全部数据续训"
+         if severity == "mild":
+             return "finetune", EPOCHS_HINT["mild"], "成绩轻度下降，小步续训"
+-        if severity == "none" and cov.get("clip_rate", 0) > TH["clip_rate"]:
++        if severity == "none" and cov.get("clip_increase", 0) > TH["clip_rate"]:
+             return "finetune", EPOCHS_HINT["light"], "成绩未降，但不少输入超出训练时的范围，轻量续训预防"
+         if severity == "none" and cov.get("unseen_regime_share", 0) > 0.05:
+             return "finetune", EPOCHS_HINT["light"], "出现训练时没见过的运行工况，轻量续训"
+         if severity == "unknown":
+             return "investigate", 0, "没有参考成绩，也无法加载模型，无法判断"
++        if IDLE_LIGHT_UPDATE and (cpu_share_left is None or cpu_share_left > IDLE_MIN_CPU_SHARE):
++            return "finetune", EPOCHS_HINT["light"], "成绩未降，CPU 预算充足，轻量续训（由验证门控把关）"
+         return "no_update", 0, "成绩没有明显下降，保持当前模型以节省算力"
+ 
+     def _feature_names(self, model, count, dataset):
+@@ -310,6 +325,7 @@ class DriftDiagnoser:
+         slot = self._slot()
+         entry = {"round": getattr(ctx, "round_index", None), "severity": severity,
+                  "perf_drop": _r(primary), "psi_mean": _r(cov.get("psi_mean")),
++                 "clip_rate": _r(cov.get("clip_rate")),
+                  "recommendation": recommendation}
+         history = self._state("history.json", [])
+         history = (history + [entry])[-HISTORY_KEEP:]
+diff --git a/member2/results/cmapss_c_3seeds.json b/member2/results/cmapss_c_3seeds.json
+new file mode 100644
+index 0000000..281426c
+--- /dev/null
++++ b/member2/results/cmapss_c_3seeds.json
+@@ -0,0 +1,611 @@
++{
++ "seeds": [
++  0,
++  1,
++  2
++ ],
++ "summary": [
++  {
++   "policy": "static",
++   "mean_rmse": 76.103,
++   "worst_rmse": 107.587,
++   "mean_G": 0.0,
++   "epochs": 0,
++   "updates_on_repeat_chunks": 0,
++   "mean_rmse_by_seed": [
++    74.36,
++    79.59,
++    74.37
++   ]
++  },
++  {
++   "policy": "always",
++   "mean_rmse": 63.461,
++   "worst_rmse": 81.927,
++   "mean_G": 1.0,
++   "epochs": 135,
++   "updates_on_repeat_chunks": 6,
++   "mean_rmse_by_seed": [
++    60.97,
++    67.26,
++    62.16
++   ]
++  },
++  {
++   "policy": "member2@0.05",
++   "mean_rmse": 63.387,
++   "worst_rmse": 82.147,
++   "mean_G": 0.97,
++   "epochs": 98.333,
++   "updates_on_repeat_chunks": 6,
++   "mean_rmse_by_seed": [
++    61.06,
++    66.6,
++    62.5
++   ]
++  },
++  {
++   "policy": "member2@0.1",
++   "mean_rmse": 63.454,
++   "worst_rmse": 81.823,
++   "mean_G": 0.958,
++   "epochs": 88.333,
++   "updates_on_repeat_chunks": 6,
++   "mean_rmse_by_seed": [
++    60.93,
++    66.6,
++    62.83
++   ]
++  }
++ ],
++ "rounds_seed0": {
++  "static": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 108.7,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 58.9,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 66.64,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 66.66,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 65.67,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 79.89,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 83.02,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 96.13,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   }
++  ],
++  "always": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 63.25,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.22,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 58.97,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 60.41,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 56.66,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 67.91,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 70.48,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 84.2,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   }
++  ],
++  "member2@0.05": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.036,
++    "severity": "mild",
++    "perf_drop": 0.103,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 63.25,
++    "diagnose_cpu_s": 0.041,
++    "severity": "severe",
++    "perf_drop": 0.9341,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0222
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.22,
++    "diagnose_cpu_s": 0.058,
++    "severity": "severe",
++    "perf_drop": 0.1544,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0227
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 58.97,
++    "diagnose_cpu_s": 0.075,
++    "severity": "severe",
++    "perf_drop": 1.5059,
++    "drift_type": "mixed",
++    "regime_tv": 0.8527,
++    "unseen_regime": 0.8527,
++    "clip_rate": 0.6501
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 60.41,
++    "diagnose_cpu_s": 0.102,
++    "severity": "mild",
++    "perf_drop": 0.1,
++    "drift_type": "mixed",
++    "regime_tv": 0.6684,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6446
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "finetune",
++    "epochs": 5,
++    "promoted": true,
++    "hidden_rmse": 57.07,
++    "diagnose_cpu_s": 0.124,
++    "severity": "none",
++    "perf_drop": -0.0581,
++    "drift_type": "covariate",
++    "regime_tv": 0.5511,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6491
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 67.1,
++    "diagnose_cpu_s": 0.139,
++    "severity": "severe",
++    "perf_drop": 0.2628,
++    "drift_type": "mixed",
++    "regime_tv": 0.4697,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6497
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "finetune",
++    "epochs": 5,
++    "promoted": false,
++    "hidden_rmse": 70.68,
++    "diagnose_cpu_s": 0.148,
++    "severity": "none",
++    "perf_drop": -0.0226,
++    "drift_type": "covariate",
++    "regime_tv": 0.4062,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6508
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 85.29,
++    "diagnose_cpu_s": 0.183,
++    "severity": "severe",
++    "perf_drop": 0.3521,
++    "drift_type": "mixed",
++    "regime_tv": 0.3551,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6538
++   }
++  ],
++  "member2@0.1": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.041,
++    "severity": "mild",
++    "perf_drop": 0.103,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 63.25,
++    "diagnose_cpu_s": 0.046,
++    "severity": "severe",
++    "perf_drop": 0.9341,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0222
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.22,
++    "diagnose_cpu_s": 0.059,
++    "severity": "mild",
++    "perf_drop": 0.1544,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0227
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 58.97,
++    "diagnose_cpu_s": 0.077,
++    "severity": "severe",
++    "perf_drop": 1.5059,
++    "drift_type": "mixed",
++    "regime_tv": 0.8527,
++    "unseen_regime": 0.8527,
++    "clip_rate": 0.6501
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "finetune",
++    "epochs": 5,
++    "promoted": true,
++    "hidden_rmse": 60.84,
++    "diagnose_cpu_s": 0.103,
++    "severity": "none",
++    "perf_drop": 0.1,
++    "drift_type": "covariate",
++    "regime_tv": 0.6684,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6446
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "finetune",
++    "epochs": 5,
++    "promoted": true,
++    "hidden_rmse": 58.42,
++    "diagnose_cpu_s": 0.118,
++    "severity": "none",
++    "perf_drop": -0.0715,
++    "drift_type": "covariate",
++    "regime_tv": 0.5511,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6491
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 66.52,
++    "diagnose_cpu_s": 0.123,
++    "severity": "mild",
++    "perf_drop": 0.2317,
++    "drift_type": "mixed",
++    "regime_tv": 0.4697,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6497
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "finetune",
++    "epochs": 5,
++    "promoted": true,
++    "hidden_rmse": 69.28,
++    "diagnose_cpu_s": 0.163,
++    "severity": "none",
++    "perf_drop": -0.0075,
++    "drift_type": "covariate",
++    "regime_tv": 0.4062,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6508
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 84.32,
++    "diagnose_cpu_s": 0.184,
++    "severity": "severe",
++    "perf_drop": 0.3243,
++    "drift_type": "mixed",
++    "regime_tv": 0.3551,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6538
++   }
++  ]
++ }
++}
+\ No newline at end of file
+diff --git a/member2/results/cmapss_c_3seeds_no_idle_update.json b/member2/results/cmapss_c_3seeds_no_idle_update.json
+new file mode 100644
+index 0000000..1f414a3
+--- /dev/null
++++ b/member2/results/cmapss_c_3seeds_no_idle_update.json
+@@ -0,0 +1,761 @@
++{
++ "seeds": [
++  0,
++  1,
++  2
++ ],
++ "summary": [
++  {
++   "policy": "static",
++   "mean_rmse": 76.103,
++   "worst_rmse": 107.587,
++   "mean_G": 0.0,
++   "epochs": 0,
++   "updates_on_repeat_chunks": 0,
++   "mean_rmse_by_seed": [
++    74.36,
++    79.59,
++    74.37
++   ]
++  },
++  {
++   "policy": "always",
++   "mean_rmse": 63.461,
++   "worst_rmse": 81.927,
++   "mean_G": 1.0,
++   "epochs": 135,
++   "updates_on_repeat_chunks": 6,
++   "mean_rmse_by_seed": [
++    60.97,
++    67.26,
++    62.16
++   ]
++  },
++  {
++   "policy": "member2@0.05",
++   "mean_rmse": 63.759,
++   "worst_rmse": 81.433,
++   "mean_G": 0.898,
++   "epochs": 66.667,
++   "updates_on_repeat_chunks": 2,
++   "mean_rmse_by_seed": [
++    61.11,
++    66.61,
++    63.56
++   ]
++  },
++  {
++   "policy": "member2@0.1",
++   "mean_rmse": 64.301,
++   "worst_rmse": 81.68,
++   "mean_G": 0.846,
++   "epochs": 56.667,
++   "updates_on_repeat_chunks": 1.333,
++   "mean_rmse_by_seed": [
++    61.72,
++    66.61,
++    64.57
++   ]
++  },
++  {
++   "policy": "member2@0.2",
++   "mean_rmse": 64.301,
++   "worst_rmse": 81.68,
++   "mean_G": 0.846,
++   "epochs": 46.667,
++   "updates_on_repeat_chunks": 0.667,
++   "mean_rmse_by_seed": [
++    61.72,
++    66.61,
++    64.57
++   ]
++  }
++ ],
++ "rounds_seed0": {
++  "static": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 108.7,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 58.9,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 66.64,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 66.66,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 65.67,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 79.89,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 83.02,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 96.13,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   }
++  ],
++  "always": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 63.25,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.22,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 58.97,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 60.41,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 56.66,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 67.91,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 70.48,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 84.2,
++    "diagnose_cpu_s": 0.0,
++    "severity": null,
++    "perf_drop": null,
++    "drift_type": null,
++    "regime_tv": null,
++    "unseen_regime": null,
++    "clip_rate": null
++   }
++  ],
++  "member2@0.05": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.048,
++    "severity": "mild",
++    "perf_drop": 0.103,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 63.25,
++    "diagnose_cpu_s": 0.044,
++    "severity": "severe",
++    "perf_drop": 0.9341,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0222
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.22,
++    "diagnose_cpu_s": 0.053,
++    "severity": "severe",
++    "perf_drop": 0.1544,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0227
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 58.97,
++    "diagnose_cpu_s": 0.071,
++    "severity": "severe",
++    "perf_drop": 1.5059,
++    "drift_type": "mixed",
++    "regime_tv": 0.8527,
++    "unseen_regime": 0.8527,
++    "clip_rate": 0.6501
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 60.41,
++    "diagnose_cpu_s": 0.093,
++    "severity": "mild",
++    "perf_drop": 0.1,
++    "drift_type": "mixed",
++    "regime_tv": 0.6684,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6446
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 58.79,
++    "diagnose_cpu_s": 0.109,
++    "severity": "none",
++    "perf_drop": -0.0581,
++    "drift_type": "covariate",
++    "regime_tv": 0.5511,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6491
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 66.85,
++    "diagnose_cpu_s": 0.139,
++    "severity": "severe",
++    "perf_drop": 0.1579,
++    "drift_type": "mixed",
++    "regime_tv": 0.4697,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6497
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 70.99,
++    "diagnose_cpu_s": 0.163,
++    "severity": "none",
++    "perf_drop": -0.043,
++    "drift_type": "covariate",
++    "regime_tv": 0.4062,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6508
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 83.9,
++    "diagnose_cpu_s": 0.184,
++    "severity": "severe",
++    "perf_drop": 0.3304,
++    "drift_type": "mixed",
++    "regime_tv": 0.3551,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6538
++   }
++  ],
++  "member2@0.1": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.041,
++    "severity": "mild",
++    "perf_drop": 0.103,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 63.25,
++    "diagnose_cpu_s": 0.048,
++    "severity": "severe",
++    "perf_drop": 0.9341,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0222
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": false,
++    "hidden_rmse": 43.22,
++    "diagnose_cpu_s": 0.06,
++    "severity": "mild",
++    "perf_drop": 0.1544,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0227
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 58.97,
++    "diagnose_cpu_s": 0.068,
++    "severity": "severe",
++    "perf_drop": 1.5059,
++    "drift_type": "mixed",
++    "regime_tv": 0.8527,
++    "unseen_regime": 0.8527,
++    "clip_rate": 0.6501
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 61.79,
++    "diagnose_cpu_s": 0.09,
++    "severity": "none",
++    "perf_drop": 0.1,
++    "drift_type": "covariate",
++    "regime_tv": 0.6684,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6446
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 59.34,
++    "diagnose_cpu_s": 0.105,
++    "severity": "none",
++    "perf_drop": -0.0237,
++    "drift_type": "covariate",
++    "regime_tv": 0.5511,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6491
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 68.59,
++    "diagnose_cpu_s": 0.142,
++    "severity": "mild",
++    "perf_drop": 0.2307,
++    "drift_type": "mixed",
++    "regime_tv": 0.4697,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6497
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 72.38,
++    "diagnose_cpu_s": 0.152,
++    "severity": "none",
++    "perf_drop": -0.0367,
++    "drift_type": "covariate",
++    "regime_tv": 0.4062,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6508
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 84.39,
++    "diagnose_cpu_s": 0.199,
++    "severity": "severe",
++    "perf_drop": 0.3284,
++    "drift_type": "mixed",
++    "regime_tv": 0.3551,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6538
++   }
++  ],
++  "member2@0.2": [
++   {
++    "round": 1,
++    "chunk": "FD001-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 43.59,
++    "diagnose_cpu_s": 0.041,
++    "severity": "none",
++    "perf_drop": 0.103,
++    "drift_type": "covariate",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0
++   },
++   {
++    "round": 2,
++    "chunk": "FD003-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 63.25,
++    "diagnose_cpu_s": 0.046,
++    "severity": "severe",
++    "perf_drop": 0.9341,
++    "drift_type": "mixed",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0222
++   },
++   {
++    "round": 3,
++    "chunk": "FD003-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 43.22,
++    "diagnose_cpu_s": 0.058,
++    "severity": "none",
++    "perf_drop": 0.1544,
++    "drift_type": "covariate",
++    "regime_tv": 0.0,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.0227
++   },
++   {
++    "round": 4,
++    "chunk": "FD002-1",
++    "action": "retrain_full",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 58.97,
++    "diagnose_cpu_s": 0.066,
++    "severity": "severe",
++    "perf_drop": 1.5059,
++    "drift_type": "mixed",
++    "regime_tv": 0.8527,
++    "unseen_regime": 0.8527,
++    "clip_rate": 0.6501
++   },
++   {
++    "round": 5,
++    "chunk": "FD002-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 61.79,
++    "diagnose_cpu_s": 0.105,
++    "severity": "none",
++    "perf_drop": 0.1,
++    "drift_type": "covariate",
++    "regime_tv": 0.6684,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6446
++   },
++   {
++    "round": 6,
++    "chunk": "FD002-3",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 59.34,
++    "diagnose_cpu_s": 0.122,
++    "severity": "none",
++    "perf_drop": -0.0237,
++    "drift_type": "covariate",
++    "regime_tv": 0.5511,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6491
++   },
++   {
++    "round": 7,
++    "chunk": "FD004-1",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 68.59,
++    "diagnose_cpu_s": 0.141,
++    "severity": "mild",
++    "perf_drop": 0.2307,
++    "drift_type": "mixed",
++    "regime_tv": 0.4697,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6497
++   },
++   {
++    "round": 8,
++    "chunk": "FD004-2",
++    "action": "no_update",
++    "epochs": 0,
++    "promoted": false,
++    "hidden_rmse": 72.38,
++    "diagnose_cpu_s": 0.185,
++    "severity": "none",
++    "perf_drop": -0.0367,
++    "drift_type": "covariate",
++    "regime_tv": 0.4062,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6508
++   },
++   {
++    "round": 9,
++    "chunk": "FD004-3",
++    "action": "finetune",
++    "epochs": 15,
++    "promoted": true,
++    "hidden_rmse": 84.39,
++    "diagnose_cpu_s": 0.159,
++    "severity": "mild",
++    "perf_drop": 0.3284,
++    "drift_type": "mixed",
++    "regime_tv": 0.3551,
++    "unseen_regime": 0.0,
++    "clip_rate": 0.6538
++   }
++  ]
++ }
++}
+\ No newline at end of file
+diff --git a/member2/results/uci_a_3seeds.json b/member2/results/uci_a_3seeds.json
+index f86e4de..b4e0a2e 100644
+--- a/member2/results/uci_a_3seeds.json
++++ b/member2/results/uci_a_3seeds.json
+@@ -35,16 +35,16 @@
+   },
+   {
+    "policy": "member2",
+-   "mean_f1": 0.9508,
+-   "worst_f1": 0.8523,
+-   "mean_G": 0.9936,
+-   "updates": 8,
+-   "epochs": 160,
+-   "diag_s": 0.1273,
++   "mean_f1": 0.9521,
++   "worst_f1": 0.8559,
++   "mean_G": 0.9957,
++   "updates": 9,
++   "epochs": 165,
++   "diag_s": 0.1207,
+    "mean_f1_by_seed": [
+-    0.974,
+-    0.9488,
+-    0.9294
++    0.9753,
++    0.9482,
++    0.9328
+    ]
+   }
+  ],
+@@ -86,7 +86,7 @@
+    "epochs": 20,
+    "promoted": true,
+    "hidden_f1": 0.9794,
+-   "diagnose_cpu_s": 0.036,
++   "diagnose_cpu_s": 0.037,
+    "severity": "severe",
+    "drift_type": "mixed",
+    "top": [
+@@ -97,11 +97,11 @@
+   {
+    "round": 4,
+    "batch": 5,
+-   "action": "no_update",
+-   "epochs": 0,
+-   "promoted": false,
++   "action": "finetune",
++   "epochs": 5,
++   "promoted": true,
+    "hidden_f1": 0.9738,
+-   "diagnose_cpu_s": 0.037,
++   "diagnose_cpu_s": 0.061,
+    "severity": "none",
+    "drift_type": "covariate",
+    "top": [
+@@ -115,8 +115,8 @@
+    "action": "retrain_full",
+    "epochs": 20,
+    "promoted": true,
+-   "hidden_f1": 0.9838,
+-   "diagnose_cpu_s": 0.052,
++   "hidden_f1": 0.9895,
++   "diagnose_cpu_s": 0.056,
+    "severity": "severe",
+    "drift_type": "mixed",
+    "top": [
+@@ -130,8 +130,8 @@
+    "action": "retrain_full",
+    "epochs": 20,
+    "promoted": true,
+-   "hidden_f1": 0.9978,
+-   "diagnose_cpu_s": 0.086,
++   "hidden_f1": 0.9983,
++   "diagnose_cpu_s": 0.088,
+    "severity": "severe",
+    "drift_type": "mixed",
+    "top": [
+@@ -145,8 +145,8 @@
+    "action": "retrain_full",
+    "epochs": 20,
+    "promoted": true,
+-   "hidden_f1": 0.9162,
+-   "diagnose_cpu_s": 0.095,
++   "hidden_f1": 0.9268,
++   "diagnose_cpu_s": 0.1,
+    "severity": "severe",
+    "drift_type": "mixed",
+    "top": [
+@@ -161,7 +161,7 @@
+    "epochs": 20,
+    "promoted": true,
+    "hidden_f1": 1.0,
+-   "diagnose_cpu_s": 0.097,
++   "diagnose_cpu_s": 0.114,
+    "severity": "severe",
+    "drift_type": "mixed",
+    "top": [
+@@ -175,8 +175,8 @@
+    "action": "retrain_full",
+    "epochs": 20,
+    "promoted": true,
+-   "hidden_f1": 0.9842,
+-   "diagnose_cpu_s": 0.101,
++   "hidden_f1": 0.9792,
++   "diagnose_cpu_s": 0.111,
+    "severity": "severe",
+    "drift_type": "mixed",
+    "top": [
+diff --git a/member2/simulate_rul.py b/member2/simulate_rul.py
+new file mode 100644
+index 0000000..6111ae0
+--- /dev/null
++++ b/member2/simulate_rul.py
+@@ -0,0 +1,215 @@
++"""Development tool: calibrate member 2 on a C-MAPSS drift stream (task C, regression).
++
++The official C checkpoint was trained on FD001-FD004 together, so nothing drifts for it.
++To see drift, the stream starts from a model trained (official architecture and
++hyper-parameters, configs/C.json) on half of the FD001 engines only, then receives:
++
++    FD001 (rest) -> FD003 x2 -> FD002 x3 -> FD004 x3          (9 rounds)
++
++FD003 adds a second fault mode, FD002 six operating conditions, FD004 both.  The later
++chunks of each subset are "no new drift" rounds, which is where needless updates show.
++
++Everything is split **by engine** (rows of one engine are strongly correlated): in each
++chunk half of the engines are hidden (scoring only); the public half is split 70/30 by
++engine into train/validation.  Training data = initial engines + every public training
++part so far.  Score: hidden RMSE (lower is better); G = (static - system) / (static -
++always), clipped to [0, 1].
++
++    python -m member2.simulate_rul --package cpu-c-guide-20261110-v1 --seeds 0 1 2
++"""
++
++from __future__ import annotations
++
++import argparse
++import copy
++import json
++import statistics
++import tempfile
++import time
++from pathlib import Path
++from types import SimpleNamespace
++
++import numpy as np
++
++from zhixun_harness.budget import BudgetState
++from zhixun_harness.codec import bind_stage, normalize_stage
++from zhixun_harness.contracts import ActiveModel, now_utc
++from zhixun_harness.hashing import file_sha256
++from zhixun_harness.official import import_baselines
++from zhixun_harness.round_state import RoundContext, RoundState, track_rows
++from zhixun_harness.sources import WorkspaceV2Source
++
++from . import drift as drift_module
++from . import signals as sig
++from .drift import DriftDiagnoser
++from .rules import decision_from_diagnosis
++
++STREAM = [("FD001", 2), ("FD003", 2), ("FD002", 3), ("FD004", 3)]   # first FD001 chunk = initial model
++
++
++def load_rows(package: Path):
++    rows = []
++    for part in ("train", "validation"):
++        rows += [json.loads(line) for line in (package / "public" / f"{part}.jsonl").read_text().splitlines() if line]
++    return rows
++
++
++def make_chunks(rows, seed):
++    """[(name, [engine rows])...]: engines of each subset shuffled and cut into chunks."""
++    by_engine = {}
++    for row in rows:
++        key = (row["meta"]["source_subset"], row["meta"]["unit"])
++        by_engine.setdefault(key, []).append(row)
++    rng = np.random.default_rng(seed)
++    chunks = []
++    for subset, parts in STREAM:
++        engines = sorted(k for k in by_engine if k[0] == subset)
++        rng.shuffle(engines)
++        for i, part in enumerate(np.array_split(np.arange(len(engines)), parts)):
++            chunks.append((f"{subset}-{i + 1}", [by_engine[engines[j]] for j in part]))
++    return chunks
++
++
++def split_engines(engines, rng):
++    order = rng.permutation(len(engines))
++    half = len(order) // 2
++    cut = int(round(half * 0.7))
++    flat = lambda idx: [row for i in idx for row in engines[i]]
++    return flat(order[:cut]), flat(order[cut:half]), flat(order[half:])
++
++
++def bundles(train_rows, val_rows, round_index):
++    rnd = SimpleNamespace(dataset_key="C", round_index=round_index, task={"task_type": "regression"},
++                          data=SimpleNamespace(training_rows=lambda: iter(train_rows),
++                                               validation_rows=lambda: iter(val_rows)))
++    source = WorkspaceV2Source(rnd)
++    descriptor = source.next()
++    train = bind_stage(normalize_stage(source.read(), source.profile), descriptor.stage_id)
++    val = bind_stage(normalize_stage(source.read_validation(), source.profile), descriptor.stage_id + "-validation")
++    return train, val
++
++
++def initial_model(rows, config):
++    baselines = import_baselines()
++    paths, _ = baselines.data.flatten(rows[0]["inputs"])
++    x = np.array([baselines.data.flatten(r["inputs"])[1] for r in rows], dtype=np.float64)
++    y = np.array([r["answer"] for r in rows], dtype=np.float64)
++    model = baselines.model.Model("regression", paths, [], x, y, hidden=config["hidden"], seed=config["seed"],
++                                  learning_rate=config["learning_rate"], batch_size=config["batch_size"])
++    model.fit(x, y, config["epochs"])
++    return model
++
++
++def run(policy, chunks, seed, workdir, config, update_epochs=15):
++    rng = np.random.default_rng(seed + 7)
++    workdir = Path(tempfile.mkdtemp(prefix=f"{policy}-{seed}-", dir=workdir))
++    initial_rows = [row for engine in chunks[0][1] for row in engine]
++    model = initial_model(initial_rows, config)
++    state = RoundState(workdir / "state")
++    state.root.mkdir(parents=True)
++    reference, rows_train, out = {}, list(initial_rows), []
++    diagnoser = DriftDiagnoser()
++    for r, (name, engines) in enumerate(chunks[1:], 1):
++        tr, va, hidden = split_engines(engines, rng)
++        rows_train = rows_train + tr
++        bundle, val = bundles(rows_train, va, r)
++        hid, _ = bundles(hidden, hidden[:2], r)
++        ckpt = workdir / f"r{r}.npz"
++        model.save(ckpt)
++        rmse = lambda m, b: sig.rmse(b.targets, m.predict(b.features))
++        current_val = rmse(model, val)
++        report, diag_s = None, 0.0
++        if policy == "static":
++            action, params = "no_update", {}
++        elif policy == "always":
++            action, params = "retrain_full", {"epochs": update_epochs}
++        else:
++            deltas = track_rows(state, {"train": bundle, "validation": val})
++            active = ActiveModel(task_id="C", checkpoint_uri="x.npz", checkpoint_sha256=file_sha256(ckpt),
++                                 stage_id=f"r{r}", activated_at=now_utc(), reason="initial")
++            ctx = RoundContext(dataset_key="C", round_index=r, state=state, active=active, parent_dir=workdir,
++                               eval_bundle=val, history=[], artifacts=[], checkpoint_path=ckpt,
++                               reference=reference.get(active.checkpoint_sha256, {}),
++                               new_rows=deltas["train"], gateway=None, gate={"metric_name": "rmse"})
++            diagnoser.bind_round(ctx)
++            t0 = time.process_time()
++            diagnosis = diagnoser.diagnose(bundle, {"rmse": current_val}, BudgetState.from_config({}))
++            diag_s = time.process_time() - t0
++            report = diagnoser.last_report
++            decision = decision_from_diagnosis(diagnosis)
++            action = decision.action
++            params = dict(decision.params, epochs=min(int(decision.params.get("epochs", 0)), update_epochs)) \
++                if decision.params else {}
++        promoted, epochs = False, 0
++        if action not in ("no_update", "rollback"):
++            candidate = copy.deepcopy(model)
++            epochs = int(params.get("epochs", update_epochs))
++            candidate.fit(bundle.features, bundle.targets, epochs)
++            cand_val = rmse(candidate, val)
++            if cand_val <= current_val:
++                model, promoted = candidate, True
++                path = workdir / f"r{r}-cand.npz"
++                model.save(path)
++                reference[file_sha256(path)] = {"at_activation": {"rmse": cand_val}}
++        out.append({"round": r, "chunk": name, "action": action, "epochs": epochs, "promoted": promoted,
++                    "hidden_rmse": round(rmse(model, hid), 2), "diagnose_cpu_s": round(diag_s, 3),
++                    "severity": report and report["severity"], "perf_drop": report and report["perf_drop"],
++                    "drift_type": report and diagnosis.drift_type,
++                    "regime_tv": report and report["signals"].get("regime_tv"),
++                    "unseen_regime": report and report["signals"].get("unseen_regime_share"),
++                    "clip_rate": report and report["signals"].get("clip_rate")})
++    return out
++
++
++def summarize(results, seeds, policies):
++    rows = []
++    for policy in policies:
++        per = []
++        for seed in seeds:
++            sys_, st, up = results[(policy, seed)], results[("static", seed)], results[("always", seed)]
++            gs = [float(np.clip((s["hidden_rmse"] - x["hidden_rmse"]) / (s["hidden_rmse"] - u["hidden_rmse"]), 0, 1))
++                  for x, s, u in zip(sys_, st, up) if s["hidden_rmse"] - u["hidden_rmse"] > 1e-9]
++            per.append({"mean_rmse": statistics.mean(x["hidden_rmse"] for x in sys_),
++                        "worst_rmse": max(x["hidden_rmse"] for x in sys_),
++                        "mean_G": statistics.mean(gs) if gs else float("nan"),
++                        "epochs": sum(x["epochs"] for x in sys_),
++                        "updates_on_repeat_chunks": sum(1 for x in sys_ if x["epochs"] and not x["chunk"].endswith("-1"))})
++        rows.append({"policy": policy, **{k: round(statistics.mean(p[k] for p in per), 3) for k in per[0]},
++                     "mean_rmse_by_seed": [round(p["mean_rmse"], 2) for p in per]})
++    return rows
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--package", required=True)
++    ap.add_argument("--seeds", type=int, nargs="+", default=[0])
++    ap.add_argument("--mild", type=float, nargs="+", default=[drift_module.TH_REGRESSION["perf_mild"]],
++                    help="regression thresholds (relative RMSE rise) to compare")
++    ap.add_argument("--out")
++    args = ap.parse_args(argv)
++    package = Path(args.package)
++    config = json.loads((Path(__file__).resolve().parents[1] / "vendor/baselines/configs/C.json").read_text())
++    rows = load_rows(package)
++    results, policies = {}, ["static", "always"]
++    with tempfile.TemporaryDirectory() as tmp:
++        for seed in args.seeds:
++            chunks = make_chunks(rows, seed)
++            for policy in ("static", "always"):
++                results[(policy, seed)] = run(policy, chunks, seed, Path(tmp), config)
++            for mild in args.mild:
++                drift_module.TH_REGRESSION.update(perf_mild=mild, perf_severe=max(mild * 3, 0.15))
++                name = f"member2@{mild:g}"
++                results[(name, seed)] = run("member2", chunks, seed, Path(tmp), config)
++                if name not in policies:
++                    policies.append(name)
++    summary = summarize(results, args.seeds, policies)
++    report = {"seeds": args.seeds, "summary": summary,
++              "rounds_seed0": {p: results[(p, args.seeds[0])] for p in policies}}
++    text = json.dumps(report, ensure_ascii=False, indent=1)
++    if args.out:
++        Path(args.out).write_text(text, encoding="utf-8")
++    print(text)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_member2.py b/tests/test_member2.py
+index 65c9e04..dc26163 100644
+--- a/tests/test_member2.py
++++ b/tests/test_member2.py
+@@ -93,7 +93,9 @@ def test_no_drift_keeps_model(tmp_path):
+     ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val)
+     diag, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
+     assert isinstance(diag, Diagnosis)
+-    assert d.last_report["severity"] == "none" and diag.recommendation == "no_update"
++    assert d.last_report["severity"] == "none"
++    # no drift but plenty of CPU: light retrain (5 epochs), the validation gate decides
++    assert diag.recommendation == "finetune" and d.last_report["epochs_hint"] == 5
+     assert diag.drift_detected is False and diag.drift_type == "none"
+     notes = json.loads(diag.notes)
+     assert len(diag.notes) <= 4096 and notes["split"] == "old_vs_new_train"
+@@ -228,3 +230,30 @@ def _walk(value):
+             yield from _walk(item)
+     elif isinstance(value, (int, float)) and not isinstance(value, bool):
+         yield float(value)
++
++
++def test_no_drift_and_tight_cpu_means_no_update(tmp_path):
++    rng = np.random.default_rng(8)
++    x_old, y_old = _data(600, rng)
++    x_new, y_new = _data(300, rng)
++    ckpt = _model(tmp_path, x_old, y_old)
++    budget = BudgetState.from_config({"cpu_seconds": 100})
++    budget.record_usage(cpu_seconds=60)                    # 40 % left: not worth an idle update
++    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=_data(300, rng))
++    diag, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new], budget=budget)
++    assert d.last_report["severity"] == "none" and diag.recommendation == "no_update"
++
++
++def test_out_of_range_only_counts_when_it_rises(tmp_path):
++    """A permanently high clip rate (frozen normalisation) must not trigger every round."""
++    rng = np.random.default_rng(9)
++    x_old, y_old = _data(600, rng)
++    x_new, y_new = _data(300, rng)
++    x_new[:, 5] += 1e4                                     # far outside the frozen normalisation
++    ckpt = _model(tmp_path, x_old, y_old)
++    val = (x_new.copy(), y_new.copy())
++    for round_index, expect_rise in ((2, True), (3, False)):
++        ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val, round_index=round_index)
++        _, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
++        assert d.last_report["signals"]["clip_rate"] > 0.1
++        assert (d.last_report["signals"]["clip_increase"] > TH["clip_rate"]) is expect_rise
+diff --git "a/\345\267\262\345\256\214\346\210\220.md" "b/\345\267\262\345\256\214\346\210\220.md"
+index 62cb684..93b9010 100644
+--- "a/\345\267\262\345\256\214\346\210\220.md"
++++ "b/\345\267\262\345\256\214\346\210\220.md"
+@@ -5,8 +5,10 @@
+ ## 成员 2：漂移分析与预算（2026-11-19）
+ 
+ - `member2/`：`DriftDiagnoser`（diagnose）、`RuleDecider`（临时决策规则）；`configs/harness.member2.json` 启用
+-- UCI 3 种子模拟：平均 F1 0.951（每轮都更新 0.952），G 0.994，训练轮数少 11%；C 任务按工况分组，误报 PSI 2.25 → 0.375
+-- 测试：`tests/test_member2.py` 9 项 + 协议 1 项 + 镜像 1 项
++- A（UCI 3 种子）：平均 F1 0.952，与每轮都更新相同，训练少 8%
++- C（C-MAPSS 3 种子，按发动机划分）：平均 RMSE 63.45（每轮都更新 63.46），训练少 35%；回归阈值标定为 10% / 30%
++- C 任务按工况分组，误报 PSI 2.25 → 0.375；超范围比例只在创新高时触发
++- 测试：`tests/test_member2.py` 11 项 + 协议 1 项 + 镜像 1 项
+ 
+ ## 成员 1：Harness 控制面
+ 
+-- 
+2.43.0
+

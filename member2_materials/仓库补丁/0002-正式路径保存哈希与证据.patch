@@ -1,0 +1,605 @@
+From debe9e3582acdc2634e9aa979628863a50202365 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 19 Nov 2026 01:36:08 -0500
+Subject: [PATCH 2/5] =?UTF-8?q?feat:=20=E6=AD=A3=E5=BC=8F=E8=B7=AF?=
+ =?UTF-8?q?=E5=BE=84=E4=BF=9D=E5=AD=98=E6=AF=8F=E8=BD=AE=E5=93=88=E5=B8=8C?=
+ =?UTF-8?q?=E4=B8=8E=E8=AF=81=E6=8D=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+round_runner 只存了 round.json（几个 id），数据哈希、诊断、决策都没留下。现在：
+- /state/evidence/rounds.jsonl：每轮一行哈希链，含训练/验证集 source 与 canonical 哈希、
+  完整 diagnosis/decision/candidate/evaluation、StageRecord、读过的历史 id、模型调用号、预算
+- 每轮开始校验链条完整性，并检查父检查点是否等于上一轮记录的 active_after_sha256
+- 候选目录附 provenance.json；记录实际写出检查点字节的哈希并与声明值比对
+- round.json 补上各项哈希；finish 的 reason 末尾附证据哈希，平台记录可对上账本
+- 新增 zhixun_harness/evidence.py 与 tests/test_evidence.py；协议测试检查上传的状态内容和跨轮链条
+
+python -m pytest -q：47 passed
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019vExMgUb3WDz2wLKwd9mdk
+---
+ README.md                                 |  17 +++
+ tests/test_evidence.py                    |  41 +++++++
+ tests/test_round_protocol.py              |  96 +++++++++++++--
+ zhixun_harness/evidence.py                | 111 +++++++++++++++++
+ zhixun_harness/round_runner.py            | 140 +++++++++++++++++++++-
+ "\345\267\262\345\256\214\346\210\220.md" |   1 +
+ 6 files changed, 393 insertions(+), 13 deletions(-)
+ create mode 100644 tests/test_evidence.py
+ create mode 100644 zhixun_harness/evidence.py
+
+diff --git a/README.md b/README.md
+index db86855..39ddf61 100644
+--- a/README.md
++++ b/README.md
+@@ -844,6 +844,23 @@ python -m zhixun_harness.orchestrator \
+ `manifest.json`、`bundle.json`、`diagnosis.json`、`decision.json`、
+ `evaluation.json`、`record.json`、`events.jsonl`。
+ 
++### 正式运行的证据（`round_runner.py`）
++
++正式运行没有本地 artifact 目录，同样的证据存进平台持久化的 `/state`：
++
++| 位置 | 内容 |
++| --- | --- |
++| `/state/evidence/rounds.jsonl` | 每轮一行，只追加：训练集与验证集的 `source_sha256`、`canonical_sha256`，完整的 diagnosis、decision、candidate、evaluation、`StageRecord`，读过的历史 id、模型调用号、预算、父检查点与父状态哈希 |
++| `/state/round.json` | 最近一轮的摘要和各项哈希，含 `evidence_entry_sha256` |
++| 候选目录里的 `provenance.json` | 跟着模型产物走：这个检查点由哪份数据、哪次诊断和决策产生，以及实际写出字节的哈希 |
++| `finish` 的 `reason` 末尾 | `[evidence] entry=… record=… data=…`，平台记录可以据此对上账本 |
++
++`rounds.jsonl` 是一条**哈希链**：每行的 `entry_sha256` 是本行规范化 JSON（不含该字段）的哈希，
++`prev_sha256` 指向上一行，第一行指向全零。改动、删除或调换任意一轮都会被
++`zhixun_harness.evidence.verify_chain()` 发现；每轮开始时会自动校验，结果写在本轮的
++`checks` 里，并检查父检查点是否等于上一轮记录的 `active_after_sha256`。全部证据只占
++2 个状态文件，每轮约 6KB，不受 SDK「单次状态最多 64 个文件」的限制。
++
+ ### 官方协议入口
+ 
+ 本地验证 `describe` 与 `predict`：
+diff --git a/tests/test_evidence.py b/tests/test_evidence.py
+new file mode 100644
+index 0000000..6b3e6fe
+--- /dev/null
++++ b/tests/test_evidence.py
+@@ -0,0 +1,41 @@
++"""Hash-chain ledger used by the official round path."""
++
++import json
++
++from zhixun_harness import evidence as ev
++
++
++def _chain(n):
++    entries = []
++    for i in range(n):
++        entries.append(ev.seal(ev.new_entry(round_index=i + 1, data={"x": i}), entries))
++    return entries
++
++
++def test_chain_verifies_and_links():
++    entries = _chain(3)
++    assert ev.verify_chain(entries) == (True, None)
++    assert entries[0]["prev_sha256"] == ev.GENESIS
++    assert entries[2]["prev_sha256"] == entries[1]["entry_sha256"]
++
++
++def test_editing_a_past_round_is_detected():
++    entries = _chain(3)
++    entries[1]["data"]["x"] = 99
++    ok, problem = ev.verify_chain(entries)
++    assert not ok and "entry 2" in problem
++
++
++def test_dropping_a_round_is_detected():
++    entries = _chain(3)
++    ok, problem = ev.verify_chain([entries[0], entries[2]])
++    assert not ok and "prev_sha256" in problem
++
++
++def test_append_and_read_roundtrip(tmp_path):
++    entries = _chain(2)
++    for entry in entries:
++        ev.append_entry(tmp_path, entry)
++    assert ev.read_ledger(tmp_path) == json.loads(json.dumps(entries))
++    assert ev.read_ledger(tmp_path / "missing") == []
++    assert ev.read_ledger(None) == []
+diff --git a/tests/test_round_protocol.py b/tests/test_round_protocol.py
+index 1d171df..0b78408 100644
+--- a/tests/test_round_protocol.py
++++ b/tests/test_round_protocol.py
+@@ -79,10 +79,11 @@ class Host:
+                              "response": {"choices": [{"message": {"content": "ok"}}]}}
+                 elif kind == "upload_begin_request":   # SDK >= 1.0.3: chunked-v1 uploads
+                     upload_id = str(len(self.uploads))
+-                    self.uploads[upload_id] = {item["path"]: bytearray() for item in frame["files"]}
++                    self.uploads[upload_id] = {"kind": frame["kind"],
++                                               "files": {item["path"]: bytearray() for item in frame["files"]}}
+                     reply = {"type": "upload_begin_response", "id": frame["id"], "upload_id": upload_id}
+                 elif kind == "upload_chunk_request":
+-                    data = self.uploads[frame["upload_id"]][frame["path"]]
++                    data = self.uploads[frame["upload_id"]]["files"][frame["path"]]
+                     if frame["offset"] != len(data):
+                         raise RuntimeError("upload offset mismatch")
+                     data.extend(base64.b64decode(frame["data_base64"], validate=True))
+@@ -109,7 +110,13 @@ class Host:
+                 pass
+ 
+ 
+-def build_start(round_index: int) -> dict:
++    def uploaded(self, kind: str) -> list[dict]:
++        """Files of every finished upload of ``kind`` ("candidate" or "state")."""
++        return [{path: bytes(data) for path, data in item["files"].items()}
++                for item in self.uploads.values() if item["kind"] == kind]
++
++
++def build_start(round_index: int, state_path: str | None = None) -> dict:
+     checkpoint = PACKAGE / "checkpoint.npz"
+     sha = "sha256:" + __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest()
+     return {
+@@ -137,6 +144,7 @@ def build_start(round_index: int) -> dict:
+             "files": [{"path": "checkpoint.npz", "sha256": sha, "size_bytes": checkpoint.stat().st_size}],
+         },
+         "artifacts": [],
++        **({"state_path": state_path} if state_path else {}),
+         "resource_limits": {
+             "artifact_upload_protocol": "chunked-v1",
+             "artifact_bytes": 512 * 1024 * 1024,
+@@ -147,10 +155,8 @@ def build_start(round_index: int) -> dict:
+     }
+ 
+ 
+-@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
+-@pytest.mark.parametrize("round_index,expected,candidates", [(1, "parent-1", 0), (2, "model-2", 1)])
+-def test_train_round_speaks_workspace_v2(round_index, expected, candidates, tmp_path):
+-    start = build_start(round_index)
++def run_train(start: dict, tmp_path: Path) -> Host:
++    tmp_path.mkdir(parents=True, exist_ok=True)
+     env = dict(os.environ)
+     env.update({
+         "PYTHONPATH": str(ROOT),
+@@ -168,9 +174,85 @@ def test_train_round_speaks_workspace_v2(round_index, expected, candidates, tmp_
+     if host.failure:
+         raise host.failure
+     assert process.returncode == 0, process.stderr.read()
++    return host
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++@pytest.mark.parametrize("round_index,expected,candidates", [(1, "parent-1", 0), (2, "model-2", 1)])
++def test_train_round_speaks_workspace_v2(round_index, expected, candidates, tmp_path):
++    host = run_train(build_start(round_index), tmp_path)
+     assert host.record is not None
+     assert host.record["selected_artifact_id"] == expected
+     assert host.record["model_call_ids"] == ["call-1"]
+     assert host.record["history_ids"] == []
+     assert host.candidate_requests == candidates
+     assert (tmp_path / "work").is_dir()
++
++
++def _ledger(state_files: dict) -> list[dict]:
++    raw = state_files["evidence/rounds.jsonl"].decode("utf-8")
++    return [json.loads(line) for line in raw.splitlines() if line.strip()]
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_official_round_saves_hashes_and_evidence(tmp_path):
++    from zhixun_harness import evidence as ev
++
++    start = build_start(2)
++    host = run_train(start, tmp_path)
++    states = host.uploaded("state")
++    assert len(states) == 1
++    files = states[0]
++    entries = _ledger(files)
++    assert len(entries) == 1
++    entry = entries[0]
++    assert ev.verify_chain(entries) == (True, None)
++    assert entry["prev_sha256"] == ev.GENESIS
++
++    # data hashes for both projections
++    for part in ("train", "validation"):
++        summary = entry["data"][part]
++        assert summary["canonical_sha256"].startswith("sha256:")
++        assert summary["source_sha256"].startswith("sha256:")
++    # full diagnosis / decision / evaluation / record, linked by id and hash
++    record = entry["record"]
++    assert record["bundle_sha256"] == entry["data"]["train"]["canonical_sha256"]
++    assert record["diagnosis_id"] == entry["diagnosis"]["diagnosis_id"]
++    assert record["decision_id"] == entry["decision"]["decision_id"]
++    assert record["evaluation_id"] == entry["evaluation"]["evaluation_id"]
++    assert record["final_action"] == "promote"
++    assert record["active_before_sha256"] == start["parent_checkpoint_sha256"]
++
++    # the checkpoint that was really uploaded is the one the record points to
++    candidate = host.uploaded("candidate")[0]
++    assert "sha256:" + __import__("hashlib").sha256(candidate["checkpoint.npz"]).hexdigest() \
++        == record["active_after_sha256"] == entry["candidate_checkpoint"]["written_sha256"]
++    provenance = json.loads(candidate["provenance.json"])
++    assert provenance["train_bundle_sha256"] == record["bundle_sha256"]
++    assert provenance["diagnosis_id"] == record["diagnosis_id"]
++
++    # round.json keeps the hashes; the platform record's reason points at the ledger entry
++    summary = json.loads(files["round.json"])
++    assert summary["evidence_entry_sha256"] == entry["entry_sha256"]
++    assert summary["train_bundle_sha256"] == record["bundle_sha256"]
++    assert entry["entry_sha256"] in host.record["reason"]
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_evidence_chain_continues_across_rounds(tmp_path):
++    from zhixun_harness import evidence as ev
++
++    first = run_train(build_start(2), tmp_path / "r1")
++    state_dir = tmp_path / "state-after-r1"
++    for path, data in first.uploaded("state")[0].items():
++        target = state_dir / path
++        target.parent.mkdir(parents=True, exist_ok=True)
++        target.write_bytes(data)
++
++    second = run_train(build_start(3, state_path=str(state_dir)), tmp_path / "r2")
++    entries = _ledger(second.uploaded("state")[0])
++    assert [item["round_index"] for item in entries] == [2, 3]
++    assert ev.verify_chain(entries) == (True, None)
++    assert entries[1]["prev_sha256"] == entries[0]["entry_sha256"]
++    assert entries[1]["checks"]["ledger_chain_ok"] is True
++    assert entries[1]["checks"]["previous_rounds"] == 1
+diff --git a/zhixun_harness/evidence.py b/zhixun_harness/evidence.py
+new file mode 100644
+index 0000000..d446373
+--- /dev/null
++++ b/zhixun_harness/evidence.py
+@@ -0,0 +1,111 @@
++"""Per-round evidence for the official ``workspace.v2`` path.
++
++The local orchestrator writes ``bundle.json`` / ``diagnosis.json`` /
++``decision.json`` / ``evaluation.json`` / ``record.json`` for every stage.  The
++official path has no artifact store, so this module keeps the same evidence in
++the platform-persisted ``/state``:
++
++``evidence/rounds.jsonl``
++    One JSON object per round, append-only.  Each entry carries
++    ``prev_sha256`` (the previous entry's ``entry_sha256``) and its own
++    ``entry_sha256`` over the canonical JSON of everything else, so the file is
++    a hash chain: editing, dropping or reordering a past round breaks
++    :func:`verify_chain`.
++
++A single append-only file keeps the state well under the SDK limit of 64 files
++per state upload, however many rounds run.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++from pathlib import Path
++from typing import Iterable, Mapping
++
++from .contracts import canonical_json, now_utc
++
++SCHEMA_EVIDENCE = "round-evidence.v1"
++EVIDENCE_DIR = "evidence"
++LEDGER_NAME = "rounds.jsonl"
++GENESIS = "sha256:" + "0" * 64
++
++
++def ledger_path(state_root: str | Path) -> Path:
++    return Path(state_root) / EVIDENCE_DIR / LEDGER_NAME
++
++
++def entry_digest(entry: Mapping) -> str:
++    """Hash of an entry without its own ``entry_sha256`` field."""
++    body = {key: value for key, value in entry.items() if key != "entry_sha256"}
++    return "sha256:" + hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
++
++
++def read_ledger(state_root: str | Path | None) -> list[dict]:
++    """Read previous rounds from a state directory; missing ledger -> empty list."""
++    if not state_root:
++        return []
++    path = ledger_path(state_root)
++    if not path.is_file():
++        return []
++    entries = []
++    with path.open(encoding="utf-8") as handle:
++        for number, line in enumerate(handle, 1):
++            if not line.strip():
++                continue
++            try:
++                entries.append(json.loads(line))
++            except ValueError as exc:
++                raise ValueError(f"{LEDGER_NAME} line {number} is not valid JSON") from exc
++    return entries
++
++
++def verify_chain(entries: Iterable[Mapping]) -> tuple[bool, str | None]:
++    """Check every entry hash and every back-link.  Returns ``(ok, problem)``."""
++    previous = GENESIS
++    for index, entry in enumerate(entries, 1):
++        if entry.get("prev_sha256") != previous:
++            return False, f"entry {index}: prev_sha256 does not match entry {index - 1}"
++        expected = entry_digest(entry)
++        if entry.get("entry_sha256") != expected:
++            return False, f"entry {index}: entry_sha256 does not match its content"
++        previous = expected
++    return True, None
++
++
++def chain_head(entries: list[Mapping]) -> str:
++    """Hash the next entry links to.  A damaged last entry is re-hashed so the chain
++    still continues from what was actually read (``verify_chain`` reports the damage)."""
++    if not entries:
++        return GENESIS
++    last = entries[-1]
++    return last.get("entry_sha256") or entry_digest(last)
++
++
++def bundle_summary(bundle) -> dict | None:
++    """Bundle metadata and hashes (no arrays), the same fields as local ``bundle.json``."""
++    return None if bundle is None else bundle.to_record()
++
++
++def seal(entry: dict, previous_entries: list[Mapping]) -> dict:
++    """Attach ``prev_sha256`` and ``entry_sha256``; returns a new dict."""
++    sealed = dict(entry)
++    sealed.pop("entry_sha256", None)
++    sealed["prev_sha256"] = chain_head(previous_entries)
++    sealed["entry_sha256"] = entry_digest(sealed)
++    return sealed
++
++
++def append_entry(state_root: str | Path, entry: Mapping) -> Path:
++    """Append one sealed entry to the ledger inside a writable state copy."""
++    path = ledger_path(state_root)
++    path.parent.mkdir(parents=True, exist_ok=True)
++    with path.open("a", encoding="utf-8", newline="\n") as handle:
++        handle.write(canonical_json(entry) + "\n")
++    return path
++
++
++def new_entry(**fields) -> dict:
++    entry = {"schema_version": SCHEMA_EVIDENCE, "created_at": now_utc()}
++    entry.update(fields)
++    return entry
+diff --git a/zhixun_harness/round_runner.py b/zhixun_harness/round_runner.py
+index 22f95e7..5d2b467 100644
+--- a/zhixun_harness/round_runner.py
++++ b/zhixun_harness/round_runner.py
+@@ -9,18 +9,24 @@ from __future__ import annotations
+ 
+ import json
+ import os
++import sys
++import time
+ import uuid
+ from pathlib import Path
+ 
+ from .budget import BudgetState
++from . import evidence as ev
+ from .codec import bind_stage, normalize_stage
+ from .config import HarnessConfig
+-from .contracts import ActiveModel, now_utc
++from .contracts import ActiveModel, StageRecord, canonical_json, now_utc
++from .hashing import sha256_bytes
+ from .errors import StageDataError
+ from .fakes import FakeEvaluator, FakePipeline, FakePredictor, RoundModelGateway
+ from .sources import WorkspaceV2Source
+ 
+ PREDICT_ARGV = ["python3", "/app/harness.py", "predict"]
++PROVENANCE_NAME = "provenance.json"
++REASON_LIMIT = 4000  # SDK: free-text fields are at most 4000 bytes
+ 
+ 
+ def _work_dir() -> Path:
+@@ -45,15 +51,40 @@ def _active_from_round(rnd) -> ActiveModel:
+     )
+ 
+ 
+-def _save_state(rnd, payload: dict):
++def _save_state(rnd, payload: dict, entry: dict | None = None):
+     work = _work_dir()
+     destination = work / f"state-{uuid.uuid4().hex[:12]}"
+     state = rnd.state_workspace(destination)
++    if entry is not None:
++        ev.append_entry(state, entry)
+     (state / "round.json").write_text(
+         json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+         encoding="utf-8",
+     )
+-    rnd.save_state(state)
++    return rnd.save_state(state)
++
++
++def _previous_evidence(rnd) -> tuple[list[dict], bool, str | None]:
++    """Read and verify the evidence ledger carried in ``/state``."""
++    try:
++        entries = ev.read_ledger(getattr(rnd, "state_path", None))
++    except (OSError, ValueError) as exc:
++        return [], False, f"ledger unreadable: {exc}"
++    ok, problem = ev.verify_chain(entries)
++    return entries, ok, problem
++
++
++def _clip_utf8(text: str, limit: int) -> str:
++    data = text.encode("utf-8")
++    if len(data) <= limit:
++        return text
++    return data[:limit].decode("utf-8", errors="ignore")
++
++
++def _with_evidence_line(text: str, line: str) -> str:
++    """Append a provenance line to a free-text field without exceeding the SDK limit."""
++    room = REASON_LIMIT - len(("\n" + line).encode("utf-8"))
++    return _clip_utf8(text, max(room, 0)) + "\n" + line
+ 
+ 
+ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None = None) -> dict:
+@@ -78,6 +109,8 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+     budget = BudgetState.from_config(config.budget)
+     budget.begin_stage()
+ 
++    started = time.monotonic()
++    previous_entries, ledger_ok, ledger_problem = _previous_evidence(rnd)
+     active = _active_from_round(rnd)
+     history_records = list(rnd.history())
+     current = evaluator.evaluate(active, eval_bundle or bundle)
+@@ -86,8 +119,10 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+ 
+     candidate = None
+     evaluation = None
++    written_sha256 = None
+     selected_artifact_id = str(rnd.parent.artifact_id)
+     final_action = decision.action
++    active_after = active.checkpoint_sha256
+ 
+     if decision.action not in ("no_update", "rollback"):
+         budget.begin_candidate()
+@@ -104,6 +139,24 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+             if payload is None:
+                 raise StageDataError("candidate has no checkpoint bytes")
+             (candidate_dir / "checkpoint.npz").write_bytes(payload)
++            written_sha256 = sha256_bytes(payload)
++            # Provenance travels with the artifact: which data, diagnosis and decision produced it.
++            (candidate_dir / PROVENANCE_NAME).write_text(canonical_json({
++                "schema_version": "candidate-provenance.v1",
++                "dataset_key": str(rnd.dataset_key),
++                "round_index": int(rnd.round_index),
++                "parent_artifact_id": str(rnd.parent.artifact_id),
++                "parent_checkpoint_sha256": active.checkpoint_sha256,
++                "checkpoint_sha256": written_sha256,
++                "train_bundle_sha256": bundle.canonical_sha256,
++                "train_source_sha256": bundle.source_sha256,
++                "validation_bundle_sha256": eval_bundle.canonical_sha256 if eval_bundle else None,
++                "validation_source_sha256": eval_bundle.source_sha256 if eval_bundle else None,
++                "diagnosis_id": diagnosis.diagnosis_id,
++                "decision_id": decision.decision_id,
++                "candidate_id": candidate.candidate_id,
++                "evaluation_id": evaluation.evaluation_id,
++            }) + "\n", encoding="utf-8")
+             submitted = rnd.submit_candidate(
+                 candidate_dir,
+                 hypothesis=diagnosis.notes or "fake harness candidate",
+@@ -116,21 +169,94 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+             )
+             selected_artifact_id = submitted["artifact_id"]
+             final_action = "promote"
++            active_after = written_sha256
+         else:
+             final_action = "keep"
+ 
+-    _save_state(rnd, {
++    record = StageRecord(
++        record_id=f"rec-{uuid.uuid4()}",
++        run_id=str(getattr(rnd, "frame", {}).get("run_id") or "platform"),
++        task_id=bundle.task_id,
++        stage_id=bundle.stage_id,
++        attempt_id=diagnosis.attempt_id,
++        bundle_sha256=bundle.canonical_sha256,
++        diagnosis_id=diagnosis.diagnosis_id,
++        decision_id=decision.decision_id,
++        final_action=final_action,
++        active_before_sha256=active.checkpoint_sha256,
++        active_after_sha256=active_after,
++        timings={"total": time.monotonic() - started},
++        events_count=0,
++        candidate_id=candidate.candidate_id if candidate else None,
++        evaluation_id=evaluation.evaluation_id if evaluation else None,
++    )
++    previous_record = previous_entries[-1].get("record", {}) if previous_entries else None
++    entry = ev.seal(ev.new_entry(
++        dataset_key=str(rnd.dataset_key),
++        round_index=int(rnd.round_index),
++        stage_id=bundle.stage_id,
++        platform={
++            "run_id": record.run_id,
++            "parent_artifact_id": str(rnd.parent.artifact_id),
++            "parent_checkpoint_sha256": active.checkpoint_sha256,
++            "parent_state_sha256": str(getattr(rnd, "state_sha256", "") or ""),
++            "model_name": str(rnd.model_name),
++            "prompt_version": str(rnd.prompt_version),
++        },
++        data={"train": ev.bundle_summary(bundle), "validation": ev.bundle_summary(eval_bundle)},
++        current_metrics=dict(current),
++        history_ids_read=[str(item.get("id")) for item in history_records],
++        diagnosis=diagnosis.to_dict(),
++        decision=decision.to_dict(),
++        candidate=candidate.to_dict() if candidate else None,
++        candidate_checkpoint=None if candidate is None else {
++            "declared_sha256": candidate.checkpoint_sha256,
++            "written_sha256": written_sha256,
++            "matches": written_sha256 is None or written_sha256 == candidate.checkpoint_sha256,
++        },
++        evaluation=evaluation.to_dict() if evaluation else None,
++        record=record.to_dict(),
++        selected_artifact_id=selected_artifact_id,
++        model_call_ids=list(rnd.call_ids),
++        budget=budget.to_dict(),
++        checks={
++            "ledger_chain_ok": ledger_ok,
++            "ledger_problem": ledger_problem,
++            "previous_rounds": len(previous_entries),
++            "parent_matches_previous_record": None if previous_record is None
++            else previous_record.get("active_after_sha256") == active.checkpoint_sha256,
++        },
++    ), previous_entries)
++
++    state_sha256 = _save_state(rnd, {
+         "round_index": int(rnd.round_index),
+         "dataset_key": str(rnd.dataset_key),
+         "final_action": final_action,
++        "record_id": record.record_id,
+         "diagnosis_id": diagnosis.diagnosis_id,
+         "decision_id": decision.decision_id,
+         "candidate_id": candidate.candidate_id if candidate else None,
+         "evaluation_id": evaluation.evaluation_id if evaluation else None,
+         "selected_artifact_id": selected_artifact_id,
+-    })
++        "train_bundle_sha256": bundle.canonical_sha256,
++        "train_source_sha256": bundle.source_sha256,
++        "validation_bundle_sha256": eval_bundle.canonical_sha256 if eval_bundle else None,
++        "validation_source_sha256": eval_bundle.source_sha256 if eval_bundle else None,
++        "active_before_sha256": record.active_before_sha256,
++        "active_after_sha256": record.active_after_sha256,
++        "evidence_entry_sha256": entry["entry_sha256"],
++        "evidence_ledger": f"{ev.EVIDENCE_DIR}/{ev.LEDGER_NAME}",
++    }, entry)
++    print(json.dumps({"evidence": entry["entry_sha256"], "record_id": record.record_id,
++                      "final_action": final_action, "state_sha256": state_sha256,
++                      "ledger_chain_ok": ledger_ok}, ensure_ascii=False), file=sys.stderr)
+ 
+-    reason = decision.rationale
++    # The platform keeps ``reason``; the evidence line links its record to our ledger entry.
++    reason = _with_evidence_line(
++        decision.rationale,
++        f"[evidence] entry={entry['entry_sha256']} record={record.record_id} "
++        f"data={bundle.canonical_sha256}",
++    )
+     rnd.finish(
+         selected_artifact_id=selected_artifact_id,
+         hypothesis=diagnosis.notes or "fake harness candidate",
+@@ -148,6 +274,8 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+         "decision": decision,
+         "candidate": candidate,
+         "evaluation": evaluation,
++        "record": record,
++        "evidence": entry,
+     }
+ 
+ 
+diff --git "a/\345\267\262\345\256\214\346\210\220.md" "b/\345\267\262\345\256\214\346\210\220.md"
+index 8264d58..79ca4bb 100644
+--- "a/\345\267\262\345\256\214\346\210\220.md"
++++ "b/\345\267\262\345\256\214\346\210\220.md"
+@@ -14,6 +14,7 @@
+ ## 已验证
+ 
+ - 2026-11-19：SDK 升级到 1.0.4（分块上传）。测试宿主补上 `chunked-v1` 上传帧，`python -m pytest -q` 全部通过
++- 2026-11-19：正式路径保存证据。`/state/evidence/rounds.jsonl` 哈希链记录每轮数据哈希、诊断、决策、候选、评测和 StageRecord；候选附 `provenance.json`；`python -m pytest -q`：**47 passed**
+ 
+ - `python -m pytest -q`：**41 passed**
+ - 本地两阶段闭环：`stage-01 → stage-02`，生成 `active-model.json`、`bundle.json`、`diagnosis.json`、`decision.json`、`evaluation.json`、`record.json`、`events.jsonl`
+-- 
+2.43.0
+

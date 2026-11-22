@@ -1,0 +1,1652 @@
+From c6d4d79c5aa3e2e7d6c4ca95139ae1f2e726fdb3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 19 Nov 2026 02:49:04 -0500
+Subject: [PATCH 6/6] =?UTF-8?q?feat(member2):=20=E6=BC=82=E7=A7=BB?=
+ =?UTF-8?q?=E8=AF=8A=E6=96=AD=20DriftDiagnoser=20=E4=B8=8E=E4=B8=B4?=
+ =?UTF-8?q?=E6=97=B6=E5=86=B3=E7=AD=96=E8=A7=84=E5=88=99=20RuleDecider?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- member2/drift.py：Pipeline.diagnose。触发只看当前模型成绩相对参考成绩的变化
+  （参考优先级：换上时成绩 -> 首次见到时成绩 -> 训练行上的成绩）；
+  PSI/KS/置信度/截断率/标签变化只用于归因；C 任务按运行工况分组比较；预算用完不更新
+- member2/rules.py：Pipeline.decide 临时规则，recommendation -> Decision；每轮调用一次平台模型，
+  max_tokens 不超过 rnd.max_output_tokens
+- configs/harness.member2.json 启用成员 2；Dockerfile 复制 member2 与整个 configs 目录
+- UCI 3 种子模拟（真实接口）：平均 F1 0.951（每轮都更新 0.952），G 0.994，训练轮数 160/180；
+  官方 A 包验证 Macro-F1 0.714、C 包 RMSE 52.87，与官方一致；C 13.6 万行诊断 0.31 秒
+- 测试：tests/test_member2.py 9 项、协议 1 项、镜像 1 项
+
+python -m pytest -q：94 passed, 8 skipped；镜像验收 7 passed
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019vExMgUb3WDz2wLKwd9mdk
+---
+ Dockerfile                                |   7 +-
+ configs/harness.member2.json              |  32 ++
+ docs/interface-contract.md                |   2 +-
+ member2/README.md                         | 174 ++++++++++
+ member2/__init__.py                       |   2 +
+ member2/drift.py                          | 367 ++++++++++++++++++++++
+ member2/results/uci_a_3seeds.json         | 188 +++++++++++
+ member2/rules.py                          |  92 ++++++
+ member2/signals.py                        | 174 ++++++++++
+ member2/simulate.py                       | 173 ++++++++++
+ tests/test_image.py                       |  25 ++
+ tests/test_member2.py                     | 230 ++++++++++++++
+ tests/test_round_protocol.py              |  14 +
+ "\345\267\262\345\256\214\346\210\220.md" |   8 +-
+ 14 files changed, 1484 insertions(+), 4 deletions(-)
+ create mode 100644 configs/harness.member2.json
+ create mode 100644 member2/README.md
+ create mode 100644 member2/__init__.py
+ create mode 100644 member2/drift.py
+ create mode 100644 member2/results/uci_a_3seeds.json
+ create mode 100644 member2/rules.py
+ create mode 100644 member2/signals.py
+ create mode 100644 member2/simulate.py
+ create mode 100644 tests/test_member2.py
+
+diff --git a/Dockerfile b/Dockerfile
+index 80d1924..7f71ce9 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -30,8 +30,11 @@ COPY contest_submission.py /app/contest_submission.py
+ # Official baseline code (model / data / predict / train): members 4 and 5 and the
+ # official predictor import it as ``baselines`` from /app.
+ COPY vendor/baselines /app/baselines
+-# Which member implementation fills which role (see zhixun_harness/assembly.py).
+-COPY configs/harness.json /app/configs/harness.json
++# Member implementations (one package per member; registered in configs/*.json).
++COPY member2 /app/member2
++# Which member implementation fills which role (see zhixun_harness/assembly.py);
++# /app/configs/harness.json is the default, others are selected with CONTEST_CONFIG.
++COPY configs /app/configs
+ 
+ RUN mkdir -p /workspace && chown 65534:65534 /workspace
+ 
+diff --git a/configs/harness.member2.json b/configs/harness.member2.json
+new file mode 100644
+index 0000000..1b3f346
+--- /dev/null
++++ b/configs/harness.member2.json
+@@ -0,0 +1,32 @@
++{
++  "schema_version": "harness-config.v1",
++  "pipeline": {
++    "diagnose": "member2.drift:DriftDiagnoser",
++    "decide": "member2.rules:RuleDecider"
++  },
++  "predictor": "official",
++  "gate": {
++    "metric_name": "macro_f1",
++    "direction": "maximize",
++    "min_delta": 0.0,
++    "max_regression": 0.02,
++    "min_samples": 2
++  },
++  "budget": {
++    "cpu_seconds": 3600,
++    "tokens": 0,
++    "label_quota": 0,
++    "max_stages": 60,
++    "max_candidates_per_stage": 2
++  },
++  "retry": {
++    "read_attempts": 3,
++    "backoff_seconds": 0.5,
++    "on_stage_error": "continue"
++  },
++  "artifact": {
++    "embed_arrays": false,
++    "cleanup_tmp_on_start": false
++  },
++  "initial_checkpoint": null
++}
+diff --git a/docs/interface-contract.md b/docs/interface-contract.md
+index 3718980..6205145 100644
+--- a/docs/interface-contract.md
++++ b/docs/interface-contract.md
+@@ -67,7 +67,7 @@ class ModelGateway(Protocol):
+ 
+ | 对象 | 关键字段 |
+ | --- | --- |
+-| `Diagnosis` | `drift_score`、`drift_detected`、`drift_type`、`current_metrics`、`budget_remaining`、`recommendation` |
++| `Diagnosis` | `drift_score`、`drift_detected`、`drift_type`、`current_metrics`、`budget_remaining`、`recommendation`（成员 2 的实现与 `notes` 字段说明见 `member2/README.md`） |
+ | `Decision` | `based_on`、`action`、`params`、`rationale`、`estimated_cost` |
+ | `CandidateModel` | `checkpoint_uri`、`checkpoint_sha256`、`parent_checkpoint_sha256`、`training_metrics`、`config`、`seed` |
+ | `Evaluation` | `candidate_id`、`baseline_metrics`、`candidate_metrics`、`metric_name`、`delta`、`gate` |
+diff --git a/member2/README.md b/member2/README.md
+new file mode 100644
+index 0000000..e2ab231
+--- /dev/null
++++ b/member2/README.md
+@@ -0,0 +1,174 @@
++# 成员 2：漂移分析与预算
++
++| 文件 | 内容 |
++|---|---|
++| `drift.py` | `DriftDiagnoser`，实现 `Pipeline.diagnose`，输出诊断报告 `Diagnosis` |
++| `rules.py` | `RuleDecider`，实现 `Pipeline.decide`。这是临时决策规则，等成员 3 的大模型决策接入后替换；`decision_from_diagnosis()` 可以留给成员 3 作兜底 |
++| `signals.py` | 各种漂移信号的计算，都是纯 NumPy 函数 |
++| `simulate.py` | 开发用：用 UCI 气体数据的 10 批，按真实接口完整重放一遍 |
++
++## 怎么启用
++
++在配置文件里登记（`configs/harness.member2.json` 就是现成的例子）：
++
++```json
++"pipeline": {
++  "diagnose": "member2.drift:DriftDiagnoser",
++  "decide":   "member2.rules:RuleDecider"
++}
++```
++
++- 正式运行：设置环境变量 `CONTEST_CONFIG=/app/configs/harness.member2.json`，或者把这两行合并进 `harness.json`。
++- 本地运行：`python -m zhixun_harness.orchestrator --config configs/harness.member2.json …`。
++
++## 每轮回答三个问题
++
++### 1. 当前模型变差了没有？——这是唯一的触发条件
++
++每批数据都带标签，所以最直接的办法就是比较当前模型的**现在成绩**和它的**参考成绩**：
++
++- 分类任务看 Macro-F1 掉了多少：$\Delta = m_{\text{ref}} - m_{\text{now}}$；
++- 回归任务看 RMSE 涨了百分之几：$\Delta = (m_{\text{now}} - m_{\text{ref}}) / m_{\text{ref}}$。
++
++| $\Delta$ | 严重程度 | 建议 `recommendation` | 建议训练轮数 |
++|---|---|---|---|
++| $> 0.15$ | `severe` | `retrain_full` | 20 |
++| $0.05 \sim 0.15$ | `mild` | `finetune` | 20 |
++| $\le 0.05$ | `none` | `no_update`（输入大量超出训练范围或出现新工况时，给 `finetune` 5 轮） | 0 / 5 |
++| 算不出来 | `unknown` | `investigate`（临时规则会把它当作不更新） | 0 |
++
++成绩的来源：
++
++- **现在成绩**：当前模型在本轮验证集上的成绩。能加载模型时由成员 2 自己算，加载不了时用成员 5 给的 `current_eval`。
++- **参考成绩**，按优先级依次取：
++  1. 模型被换上那一轮测得的成绩（`at_activation`，平台或成员 5 测的）；
++  2. 成员 2 第一次见到这个模型时测的成绩（存在 `first_seen.json` 里）；
++  3. 模型在它训练过的数据上的成绩。这个值偏乐观，只在第一轮、实在没有别的参考时才用。
++
++CPU 预算用完时，一律给 `no_update`。
++
++### 2. 是哪里变了？——用来归因，不触发更新
++
++比较的是「以前见过的行」和「这一轮新来的行」，靠 `context.new_rows` 区分。第一轮还没有新旧之分，就比较训练集和验证集。
++
++| 信号 | 含义 |
++|---|---|
++| `psi_mean`、`psi_max`、`psi_frac_gt_0.25` | 各特征分布变化的大小（PSI，按参考数据的十分位分箱） |
++| `ks_frac_sig` | KS 检验显著（$\alpha = 0.01$）的特征比例 |
++| `top_features` | 变化最大的 5 个特征，带上「平移了几个标准差」。A 任务会翻译成「传感器 N·特征类型」 |
++| `worst_sensors` | A 任务：变化最大的 3 个传感器 |
++| `regime_tv`、`unseen_regime_share` | C 任务：各运行工况的占比变了多少，以及有多少新数据落在训练时没见过的工况里 |
++| `clip_rate` | 新数据里超出模型标准化范围（±10）的比例 |
++| `conf_drop` / `pred_psi` | 模型预测置信度的下降（分类），或预测值分布的变化（回归） |
++| `label_shift` | 标签或目标值分布的变化 |
++
++**C 任务按工况分组**：用取整后的 `settings` 把数据分成 6 种运行工况，每个传感器在**各自的工况内**做标准化后再比较。否则只要各工况的占比一变，所有传感器都会显得在漂移。实测「设备状态不变、只改工况占比」时，不分组的 PSI 均值是 2.25，分组后降到 0.375；`regime_tv = 0.73` 准确指出了原因是工况占比变了。模型的 RMSE 前后是 46.6 和 46.8，没有变化，所以结论是不更新。
++
++`drift_type` 怎么定：
++
++| 成绩掉了 | 输入有变化 | `drift_type` |
++|---|---|---|
++| 是 | 是 | `mixed` |
++| 是 | 否 | `concept` |
++| 否 | 是 | `covariate`（只记录，不触发更新） |
++| 否 | 否 | `none` |
++| 什么都算不出 | | `unknown` |
++
++### 3. 还剩多少预算？
++
++`budget_remaining` 直接取成员 1 的预算对象。没设上限的项填 $10^{15}$，因为合同要求这里必须是数字。
++
++## 交给成员 3 的诊断报告
++
++`Diagnosis` 的标准字段：
++
++- `drift_score`：$\max(0, \Delta) / 0.15$，大于 1 就是严重；
++- `drift_detected`、`drift_type`、`recommendation`；
++- `current_metrics`：成员 5 的成绩，加上 `member2_<指标>` 和 `new_rows_<指标>`；
++- `baseline_metrics`：参考成绩；
++- `budget_remaining`；
++- `evidence_ids`：最近 10 条历史记录的 id。
++
++其余细节都放在 `notes` 里，是一段压缩的 JSON，不超过 4096 字符。成员 3 写提示词时可以直接用：
++
++```json
++{"v":"member2-drift-v1","metric":"macro_f1","current":0.714,"current_src":"member2_validation",
++ "reference":0.9558,"reference_src":"in_sample_training_rows","perf_drop":0.2417,
++ "new_rows_score":0.714,"new_rows_drop":0.2417,"severity":"severe","split":"old_vs_new_train",
++ "rows":{"total":1689,"new":1244},
++ "signals":{"psi_mean":0.7293,"ks_frac_sig":0.9844,"worst_sensors":[9,10,5],"clip_rate":0.0012,
++            "conf_drop":-0.0066,"label_shift":0.3388},
++ "top_features":[{"name":"传感器5·上升EMA0.01","psi":1.731,"shift_sd":1.65}],
++ "rule":"成绩明显下降（超过严重阈值），用全部数据续训","epochs_hint":20,
++ "trend":[{"round":2,"severity":"severe","perf_drop":0.2417,"recommendation":"retrain_full"}],
++ "budget_warnings":[],"model":"loaded","cpu_s":0.05}
++```
++
++（这是官方 A 包上的真实输出，有删节。其中 0.714 和官方 `training.json` 里的验证成绩一致。）
++
++## 跨轮状态（`members/drift/`）
++
++| 文件 | 内容 |
++|---|---|
++| `history.json` | 最近 30 轮的严重程度、成绩下降、PSI 和建议；报告里的 `trend` 取自这里 |
++| `first_seen.json` | 每个检查点第一次被成员 2 见到时的成绩，作为它以后的参考成绩 |
++
++## 临时决策规则（`RuleDecider`）
++
++把 `recommendation` 换成一个合法的 `Decision`：
++
++| `recommendation` | `action` | `params` |
++|---|---|---|
++| `retrain_full` | `retrain_full` | `{"epochs": 20, "seed": 1}` |
++| `finetune` | `finetune` | `{"epochs": 20 或 5, "seed": 1}` |
++| `retrain_recent` | `retrain_recent` | 加上 `window_ratio: 0.5` |
++| `rollback` | `rollback` | `{}` |
++| `no_update`、`investigate` | `no_update` | `{}` |
++
++- 平台要求每轮至少真实调用一次大模型，所以这个规则会向平台模型问一句「这个建议是否合理」，并把回答写进 `rationale`。拍板的仍然是规则。
++- 调用时 `max_tokens` 不会超过平台给的单次上限 `rnd.max_output_tokens`，超过的话 SDK 会直接拒绝这次调用。
++
++## 实验结果
++
++模拟方法：UCI 第 2–10 批依次作为第 1–9 轮。每批随机对半分，一半公开（再按 70/30 分成训练和验证），一半当作隐藏测试集，只用来打分。全部走真实接口：官方数据路径、新数据标记、状态目录、本诊断、本规则、官方 MLP 续训，再加一道验证门控。分数是隐藏集上的 Macro-F1，$G$ 的参考上界用「每轮都更新」近似。
++
++| 策略 | 平均 F1（3 个种子） | 每个种子 | 最差一轮* | 平均 $G$ | 训练轮数 |
++|---|---|---|---|---|---|
++| 永不更新 | 0.433 | 0.437 / 0.429 / 0.434 | 0.191 | 0 | 0 |
++| 每轮都更新 | 0.952 | 0.975 / 0.950 / 0.932 | 0.850 | 1 | 180 |
++| **成员 2** | **0.951** | 0.974 / 0.949 / 0.929 | **0.852** | **0.994** | **160** |
++
++\* 三个种子各自最差一轮的平均值。三个种子里最差的单轮，两种更新策略都是 0.815。完整的逐轮结果在 `results/uci_a_3seeds.json`。
++
++- 唯一跳过更新的是第 4 轮（第 5 批）。这一轮当前模型的成绩没有下降，跳过是对的。
++- 一次诊断在 0.03–0.13 秒之间（A 任务，1 万多行）。
++- 官方 C 包（训练集加验证集共 13.6 万行）上：一次诊断 0.31 秒，峰值内存 311 MB（包括读数据）。算出的当前 RMSE 是 52.87，和官方基线 52.9 一致。
++- 调参记录：第一版规则对轻度下降只续训 10 轮。结果在种子 2 上，3 次轻度下降里有 2 次候选被门控挡下，平均 F1 只有 0.937。改成 20 轮后才是上表的结果。轻度阈值从 0.05 改到 0.03 没有区别。
++
++复现命令：
++
++```sh
++python -m member2.simulate --raw-dir "<…>/gas+sensor+array+drift+dataset/Dataset" \
++       --package cpu-a-guide-20261110-v1 --seeds 0 1 2
++```
++
++## 局限
++
++- A 任务几乎每批都有严重漂移，能省的算力不多，只省了 11%。B、C 任务漂移比较平缓，规则能省得更多，但回归任务的阈值（RMSE 上升 5% / 15%）还没在 B、C 上标定。
++- 第一轮只能用训练集上的成绩作参考，偏乐观，第一轮更容易判为严重。
++- 回滚建议目前不由成员 2 给出：判断「上一个版本是否更好」需要把它取回来重新评估，这一步交给成员 4、5 的门控更合适。
++
++## 测试
++
++- `tests/test_member2.py`：9 项，覆盖这几种情况：
++  - 没有漂移；
++  - 标签关系变了；
++  - 只有输入变化；
++  - 工况占比变化；
++  - 没有模型也没有参考；
++  - 预算用完；
++  - 跨轮状态；
++  - 规则只调用一次模型；
++  - 官方 A 包上的结果和官方成绩对得上。
++- `tests/test_round_protocol.py::test_round_with_member2_registered`：用成员 2 的配置完整跑一轮协议。
++- `tests/test_image.py::test_member2_round_in_image`：在镜像里，断网、只读、非 root，挂上真实检查点完整跑一轮。
+diff --git a/member2/__init__.py b/member2/__init__.py
+new file mode 100644
+index 0000000..7c68459
+--- /dev/null
++++ b/member2/__init__.py
+@@ -0,0 +1,2 @@
++"""Member 2: drift analysis and budget (``member2.drift:DriftDiagnoser``) and the temporary
++decision rule used until member 3's LLM decision is ready (``member2.rules:RuleDecider``)."""
+diff --git a/member2/drift.py b/member2/drift.py
+new file mode 100644
+index 0000000..7032abd
+--- /dev/null
++++ b/member2/drift.py
+@@ -0,0 +1,367 @@
++"""Member 2 · drift analysis and budget: ``Pipeline.diagnose``.
++
++Register in configs/harness.json::
++
++    "pipeline": {"diagnose": "member2.drift:DriftDiagnoser"}
++
++What it answers each round, in order of importance:
++
++1. **Did the current model get worse?**  Labels come with every batch, so the most
++   direct signal is the current model's score now versus its reference score.  This
++   alone decides ``drift_detected`` / severity / recommendation (on the UCI simulation
++   it caught 18/18 harmful drifts with 1 false alarm in 9 no-drift checks; distribution
++   distances alarmed in 67–100 % of the no-drift checks).
++2. **What changed?**  New rows vs. rows seen before: per-feature PSI / KS, model
++   confidence, labels, inputs beyond the frozen normalisation, and for task C the mix of
++   operating regimes (sensors are compared *within* each regime).  Used for
++   ``drift_type`` and the evidence in ``notes``, not as a trigger.
++3. **What does it cost?**  Remaining budget, and a stop when CPU is used up.
++
++Everything it needs comes from ``bind_round(context)``: the current checkpoint, the
++validation bundle, which rows are new, the reference scores and a state folder.
++"""
++
++from __future__ import annotations
++
++import json
++import time
++import uuid
++
++import numpy as np
++
++from zhixun_harness.contracts import Diagnosis
++from zhixun_harness.official import import_baselines
++
++from . import signals as sig
++
++VERSION = "member2-drift-v1"
++MAX_ROWS = 50_000          # per side for distribution tests (C has 113k training rows)
++HISTORY_KEEP = 30
++UNLIMITED = 1e15           # Diagnosis.budget_remaining must be numbers; None limit -> this
++
++TH = {
++    "perf_mild": 0.05,     # classification: absolute drop of the metric; regression: relative rise
++    "perf_severe": 0.15,
++    "psi_mean": 0.20,
++    "ks_frac": 0.50,
++    "clip_rate": 0.01,
++    "label_shift": 0.20,
++    "regime_tv": 0.20,
++    "conf_drop": 0.05,
++}
++EPOCHS_HINT = {"severe": 20, "mild": 20, "light": 5}   # mild=10 was too little on UCI: the gate rejected 2 of 3 candidates
++
++
++class DriftDiagnoser:
++    """Implements ``diagnose(bundle, current_eval, budget) -> Diagnosis``."""
++
++    def __init__(self):
++        self.context = None
++        self._model = None
++        self._model_path = None
++        self.last_report = None          # full report of the latest round (for tests / members)
++
++    # -- wiring ----------------------------------------------------------------
++    def bind_round(self, context):
++        self.context = context
++
++    def _load_model(self):
++        path = getattr(self.context, "checkpoint_path", None)
++        if path is None:
++            return None, "no checkpoint path"
++        if self._model is not None and self._model_path == path:
++            return self._model, None
++        try:
++            self._model = import_baselines().model.Model.load(path)
++            self._model_path = path
++            return self._model, None
++        except Exception as exc:  # fake / unreadable checkpoint: model-based signals are skipped
++            return None, f"{type(exc).__name__}: {exc}"[:200]
++
++    # -- main --------------------------------------------------------------------
++    def diagnose(self, bundle, current_eval, budget) -> Diagnosis:
++        started = time.process_time()
++        ctx = self.context
++        task = bundle.task_type
++        dataset = str(getattr(ctx, "dataset_key", bundle.task_id))
++        n_classes = len(bundle.classes) if task == "classification" else None
++        metric = self._metric_name(task, current_eval, getattr(ctx, "gate", {}) or {})
++        model, model_problem = self._load_model()
++        rng = np.random.default_rng(0)
++
++        x = np.asarray(bundle.features, dtype=np.float64)
++        y = None if bundle.targets is None else np.asarray(bundle.targets)
++        eval_bundle = getattr(ctx, "eval_bundle", None)
++        x_val = None if eval_bundle is None else np.asarray(eval_bundle.features, dtype=np.float64)
++        y_val = None if eval_bundle is None or eval_bundle.targets is None else np.asarray(eval_bundle.targets)
++
++        # --- split: rows seen before (reference) vs new rows -----------------------
++        mask = getattr(getattr(ctx, "new_rows", None), "new_mask", None)
++        if mask is not None and len(mask) == len(x) and 0 < mask.sum() < len(x):
++            split = "old_vs_new_train"
++            x_ref, y_ref, x_new, y_new = x[~mask], _take(y, ~mask), x[mask], _take(y, mask)
++        elif x_val is not None:
++            split = "train_vs_validation"
++            x_ref, y_ref, x_new, y_new = x, y, x_val, y_val
++        else:
++            split = "none"
++            x_ref, y_ref, x_new, y_new = x, y, None, None
++
++        # --- 1. performance ----------------------------------------------------------
++        current, current_source = self._current_score(metric, task, model, x_val, y_val, current_eval, n_classes)
++        reference, ref_source = self._reference_score(metric, task, model, x_ref, y_ref, n_classes)
++        drop = sig.degradation(metric, task, reference, current)
++        new_rows_score = None
++        if model is not None and split == "old_vs_new_train" and y_new is not None and len(y_new):
++            new_rows_score = sig.metric_value(metric, task, y_new, model.predict(x_new), n_classes)
++        drop_new = sig.degradation(metric, task, reference, new_rows_score)
++        if current_source == "member2_validation":
++            self.remember_first_seen(metric, current)
++        primary = drop if drop is not None else drop_new
++        if primary is None:
++            severity = "unknown"
++        elif primary > TH["perf_severe"]:
++            severity = "severe"
++        elif primary > TH["perf_mild"]:
++            severity = "mild"
++        else:
++            severity = "none"
++
++        # --- 2. what changed --------------------------------------------------------------
++        names = self._feature_names(model, x.shape[1], dataset)
++        cov = {}
++        top = []
++        regime = None
++        if x_new is not None and len(x_new) >= 2 and len(x_ref) >= 2:
++            a, b = _sample(x_ref, rng), _sample(x_new, rng)
++            settings = [j for j, name in enumerate(names) if "setting" in name.lower()]
++            za, zb, regime = sig.regime_standardize(a, b, settings)
++            cols = list(range(za.shape[1]))
++            shift = sig.column_shift(za, zb, cols)
++            original = regime["columns"] if regime else cols
++            psis = np.array([shift["psi"][j] for j in cols])
++            kss = np.array([shift["ks"][j] for j in cols])
++            cov = {"psi_mean": float(psis.mean()), "psi_max": float(psis.max()),
++                   "psi_frac_gt_0.25": float(np.mean(psis > 0.25)),
++                   "ks_frac_sig": float(np.mean(kss > shift["ks_critical"]))}
++            for j in np.argsort(-psis)[:5]:
++                top.append({"name": names[original[j]], "psi": round(float(psis[j]), 3),
++                            "shift_sd": round(shift["shift_sd"][j], 2)})
++            if dataset == "A" and len(cols) == 128:
++                per_sensor = psis.reshape(16, 8).mean(axis=1)
++                cov["worst_sensors"] = [int(i) + 1 for i in np.argsort(-per_sensor)[:3]]
++            if regime:
++                cov["regime_tv"] = regime["regime_tv"]
++                cov["unseen_regime_share"] = regime["unseen_regime_share"]
++            if model is not None:
++                z = (b - model.mean) / model.scale
++                cov["clip_rate"] = float(np.mean(np.abs(z) >= 10))
++                out_a, out_b = model.predict(a), model.predict(b)
++                if task == "classification":
++                    cov["conf_drop"] = float(out_a.max(1).mean() - out_b.max(1).mean())
++                else:
++                    cov["pred_psi"] = sig.psi(out_a, out_b)
++            if y_ref is not None and y_new is not None and len(y_new):
++                if task == "classification":
++                    cov["label_shift"] = sig.total_variation(sig.class_distribution(y_ref, n_classes),
++                                                             sig.class_distribution(y_new, n_classes))
++                else:
++                    cov["label_shift"] = sig.psi(np.asarray(y_ref, float), np.asarray(y_new, float))
++
++        covariate = bool(cov) and (
++            cov.get("psi_mean", 0) > TH["psi_mean"] or cov.get("ks_frac_sig", 0) > TH["ks_frac"]
++            or cov.get("clip_rate", 0) > TH["clip_rate"] or cov.get("label_shift", 0) > TH["label_shift"]
++            or cov.get("regime_tv", 0) > TH["regime_tv"] or cov.get("unseen_regime_share", 0) > 0.05)
++        degraded = severity in ("mild", "severe")
++        if degraded and covariate:
++            drift_type = "mixed"
++        elif degraded:
++            drift_type = "concept"
++        elif covariate:
++            drift_type = "covariate"
++        elif severity == "unknown" and not cov:
++            drift_type = "unknown"
++        else:
++            drift_type = "none"
++
++        # --- 3. budget and recommendation ----------------------------------------------------
++        remaining = {k: (UNLIMITED if v is None else float(v)) for k, v in budget.remaining().items()}
++        exhausted = budget.exhausted() if hasattr(budget, "exhausted") else []
++        recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source)
++
++        score = max(0.0, primary) / TH["perf_severe"] if primary is not None else \
++            cov.get("psi_mean", 0.0) / TH["psi_mean"]
++        history = self._remember(ctx, severity, primary, cov, recommendation)
++
++        report = {
++            "v": VERSION, "metric": metric, "current": _r(current), "current_src": current_source,
++            "reference": _r(reference), "reference_src": ref_source, "perf_drop": _r(drop),
++            "new_rows_score": _r(new_rows_score), "new_rows_drop": _r(drop_new),
++            "severity": severity, "split": split,
++            "rows": {"total": int(len(x)), "new": int(len(x_new)) if x_new is not None else 0},
++            "signals": {k: (_r(v) if isinstance(v, float) else v) for k, v in cov.items()},
++            "top_features": top, "rule": why, "epochs_hint": epochs,
++            "trend": history[-4:], "budget_warnings": exhausted,
++            "model": "loaded" if model is not None else model_problem,
++            "cpu_s": round(time.process_time() - started, 3),
++        }
++        self.last_report = report
++        current_metrics = {k: float(v) for k, v in dict(current_eval).items()
++                           if isinstance(v, (int, float)) and not isinstance(v, bool)}
++        if current is not None:
++            current_metrics.setdefault(metric, float(current))
++            current_metrics[f"member2_{metric}"] = float(current)
++        if new_rows_score is not None:
++            current_metrics[f"new_rows_{metric}"] = float(new_rows_score)
++        return Diagnosis(
++            diagnosis_id=f"diag-{uuid.uuid4()}",
++            task_id=bundle.task_id,
++            stage_id=bundle.stage_id,
++            attempt_id="a1",
++            drift_score=float(round(score, 6)),
++            drift_detected=degraded,
++            drift_type=drift_type,
++            current_metrics=current_metrics,
++            baseline_metrics=None if reference is None else {metric: float(reference)},
++            budget_remaining=remaining,
++            recommendation=recommendation,
++            evidence_ids=tuple(str(item.get("id")) for item in list(getattr(ctx, "history", []) or [])[-10:]
++                               if item.get("id")),
++            notes=_fit_notes(report),
++        )
++
++    # -- pieces ------------------------------------------------------------------
++    @staticmethod
++    def _metric_name(task, current_eval, gate):
++        wanted = gate.get("metric_name")
++        if wanted and wanted in current_eval:
++            return wanted
++        default = "macro_f1" if task == "classification" else "rmse"
++        return default
++
++    def _current_score(self, metric, task, model, x_val, y_val, current_eval, n_classes):
++        """Current model on this round's validation set: our own computation when the model
++        is available (same code path as the reference), otherwise member 5's number."""
++        if model is not None and x_val is not None and y_val is not None and len(y_val):
++            return sig.metric_value(metric, task, y_val, model.predict(x_val), n_classes), "member2_validation"
++        if metric in current_eval:
++            return float(current_eval[metric]), "current_eval"
++        return None, "none"
++
++    def _reference_score(self, metric, task, model, x_ref, y_ref, n_classes):
++        """What this model scored before.  Priority: measured when it was promoted (platform or
++        member 5) -> first time member 2 saw it -> its fit on the rows it was trained on."""
++        ctx = self.context
++        reference = getattr(ctx, "reference", {}) or {}
++        at_activation = reference.get("at_activation") or {}
++        if metric in at_activation:
++            return float(at_activation[metric]), "at_activation"
++        stored = self._state("first_seen.json", {})
++        sha = getattr(getattr(ctx, "active", None), "checkpoint_sha256", None)
++        if sha and sha in stored and metric in stored[sha]:
++            return float(stored[sha][metric]), f"first_seen_round_{stored[sha].get('round')}"
++        if model is not None and y_ref is not None and len(y_ref):
++            # optimistic (the model has seen these rows); only used before any better reference exists
++            return _metric_on(metric, task, model, x_ref, y_ref, n_classes), "in_sample_training_rows"
++        last = reference.get("last_round") or {}
++        if metric in last:
++            return float(last[metric]), "last_round"
++        return None, "none"
++
++    @staticmethod
++    def _recommend(severity, cov, exhausted, ref_source):
++        if "cpu_seconds" in exhausted:
++            return "no_update", 0, "CPU 预算已用完，保持当前模型"
++        if severity == "severe":
++            return "retrain_full", EPOCHS_HINT["severe"], "成绩明显下降（超过严重阈值），用全部数据续训"
++        if severity == "mild":
++            return "finetune", EPOCHS_HINT["mild"], "成绩轻度下降，小步续训"
++        if severity == "none" and cov.get("clip_rate", 0) > TH["clip_rate"]:
++            return "finetune", EPOCHS_HINT["light"], "成绩未降，但不少输入超出训练时的范围，轻量续训预防"
++        if severity == "none" and cov.get("unseen_regime_share", 0) > 0.05:
++            return "finetune", EPOCHS_HINT["light"], "出现训练时没见过的运行工况，轻量续训"
++        if severity == "unknown":
++            return "investigate", 0, "没有参考成绩，也无法加载模型，无法判断"
++        return "no_update", 0, "成绩没有明显下降，保持当前模型以节省算力"
++
++    def _feature_names(self, model, count, dataset):
++        paths = (model.meta.get("paths") if model is not None else None) or []
++        if len(paths) == count:
++            return [sig.readable_name(p, dataset) for p in paths]
++        return [f"f{j:03d}" for j in range(count)]
++
++    # -- state (members/drift/) -----------------------------------------------------
++    def _slot(self):
++        ctx = self.context
++        if ctx is None or not hasattr(ctx, "member_dir"):
++            return None
++        return ctx.member_dir("drift")
++
++    def _state(self, name, default):
++        slot = self._slot()
++        if slot is None or not (slot / name).is_file():
++            return default
++        try:
++            return json.loads((slot / name).read_text(encoding="utf-8"))
++        except ValueError:
++            return default
++
++    def _remember(self, ctx, severity, primary, cov, recommendation):
++        slot = self._slot()
++        entry = {"round": getattr(ctx, "round_index", None), "severity": severity,
++                 "perf_drop": _r(primary), "psi_mean": _r(cov.get("psi_mean")),
++                 "recommendation": recommendation}
++        history = self._state("history.json", [])
++        history = (history + [entry])[-HISTORY_KEEP:]
++        if slot is not None:
++            (slot / "history.json").write_text(json.dumps(history, ensure_ascii=False), encoding="utf-8")
++        return history
++
++    def remember_first_seen(self, metric, value):
++        """Record the active model's score the first round member 2 sees it."""
++        slot = self._slot()
++        sha = getattr(getattr(self.context, "active", None), "checkpoint_sha256", None)
++        if slot is None or sha is None or value is None:
++            return
++        stored = self._state("first_seen.json", {})
++        if sha not in stored:
++            stored[sha] = {metric: float(value), "round": getattr(self.context, "round_index", None)}
++            stored = dict(list(stored.items())[-20:])
++            (slot / "first_seen.json").write_text(json.dumps(stored), encoding="utf-8")
++
++
++# ------------------------------------------------------------------------------ helpers
++
++def _metric_on(metric, task, model, x, y, n_classes):
++    if len(x) > MAX_ROWS:
++        idx = np.random.default_rng(1).choice(len(x), MAX_ROWS, replace=False)
++        x, y = x[idx], np.asarray(y)[idx]
++    return sig.metric_value(metric, task, y, model.predict(x), n_classes)
++
++
++def _take(y, mask):
++    return None if y is None else y[mask]
++
++
++def _sample(x, rng):
++    if len(x) <= MAX_ROWS:
++        return x
++    return x[rng.choice(len(x), MAX_ROWS, replace=False)]
++
++
++def _r(value, digits=4):
++    return None if value is None else round(float(value), digits)
++
++
++def _fit_notes(report: dict, limit: int = 4096) -> str:
++    """Compact JSON for Diagnosis.notes (<= 4096 characters): drop detail until it fits."""
++    data = dict(report)
++    for trim in (None, "trend", "top_features", "signals"):
++        if trim == "top_features":
++            data["top_features"] = data["top_features"][:2]
++        elif trim:
++            data.pop(trim, None)
++        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
++        if len(text) <= limit:
++            return text
++    return text[:limit]
+diff --git a/member2/results/uci_a_3seeds.json b/member2/results/uci_a_3seeds.json
+new file mode 100644
+index 0000000..f86e4de
+--- /dev/null
++++ b/member2/results/uci_a_3seeds.json
+@@ -0,0 +1,188 @@
++{
++ "seeds": [
++  0,
++  1,
++  2
++ ],
++ "summary": [
++  {
++   "policy": "static",
++   "mean_f1": 0.4332,
++   "worst_f1": 0.1906,
++   "mean_G": 0.0,
++   "updates": 0,
++   "epochs": 0,
++   "diag_s": 0.0,
++   "mean_f1_by_seed": [
++    0.4369,
++    0.429,
++    0.4337
++   ]
++  },
++  {
++   "policy": "always",
++   "mean_f1": 0.9522,
++   "worst_f1": 0.8503,
++   "mean_G": 1.0,
++   "updates": 9,
++   "epochs": 180,
++   "diag_s": 0.0,
++   "mean_f1_by_seed": [
++    0.9752,
++    0.9498,
++    0.9315
++   ]
++  },
++  {
++   "policy": "member2",
++   "mean_f1": 0.9508,
++   "worst_f1": 0.8523,
++   "mean_G": 0.9936,
++   "updates": 8,
++   "epochs": 160,
++   "diag_s": 0.1273,
++   "mean_f1_by_seed": [
++    0.974,
++    0.9488,
++    0.9294
++   ]
++  }
++ ],
++ "member2_rounds_seed0": [
++  {
++   "round": 1,
++   "batch": 2,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 0.9336,
++   "diagnose_cpu_s": 0.032,
++   "severity": "severe",
++   "drift_type": "concept",
++   "top": [
++    "传感器9·衰减EMA0.001",
++    "传感器10·衰减EMA0.01"
++   ]
++  },
++  {
++   "round": 2,
++   "batch": 3,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 0.997,
++   "diagnose_cpu_s": 0.036,
++   "severity": "severe",
++   "drift_type": "mixed",
++   "top": [
++    "传感器10·衰减EMA0.001",
++    "传感器10·ΔR稳态"
++   ]
++  },
++  {
++   "round": 3,
++   "batch": 4,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 0.9794,
++   "diagnose_cpu_s": 0.036,
++   "severity": "severe",
++   "drift_type": "mixed",
++   "top": [
++    "传感器13·上升EMA0.01",
++    "传感器14·上升EMA0.01"
++   ]
++  },
++  {
++   "round": 4,
++   "batch": 5,
++   "action": "no_update",
++   "epochs": 0,
++   "promoted": false,
++   "hidden_f1": 0.9738,
++   "diagnose_cpu_s": 0.037,
++   "severity": "none",
++   "drift_type": "covariate",
++   "top": [
++    "传感器13·上升EMA0.1",
++    "传感器14·上升EMA0.1"
++   ]
++  },
++  {
++   "round": 5,
++   "batch": 6,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 0.9838,
++   "diagnose_cpu_s": 0.052,
++   "severity": "severe",
++   "drift_type": "mixed",
++   "top": [
++    "传感器6·衰减EMA0.1",
++    "传感器5·衰减EMA0.1"
++   ]
++  },
++  {
++   "round": 6,
++   "batch": 7,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 0.9978,
++   "diagnose_cpu_s": 0.086,
++   "severity": "severe",
++   "drift_type": "mixed",
++   "top": [
++    "传感器5·衰减EMA0.1",
++    "传感器6·衰减EMA0.1"
++   ]
++  },
++  {
++   "round": 7,
++   "batch": 8,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 0.9162,
++   "diagnose_cpu_s": 0.095,
++   "severity": "severe",
++   "drift_type": "mixed",
++   "top": [
++    "传感器1·衰减EMA0.001",
++    "传感器1·衰减EMA0.01"
++   ]
++  },
++  {
++   "round": 8,
++   "batch": 9,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 1.0,
++   "diagnose_cpu_s": 0.097,
++   "severity": "severe",
++   "drift_type": "mixed",
++   "top": [
++    "传感器3·上升EMA0.001",
++    "传感器4·上升EMA0.001"
++   ]
++  },
++  {
++   "round": 9,
++   "batch": 10,
++   "action": "retrain_full",
++   "epochs": 20,
++   "promoted": true,
++   "hidden_f1": 0.9842,
++   "diagnose_cpu_s": 0.101,
++   "severity": "severe",
++   "drift_type": "mixed",
++   "top": [
++    "传感器14·上升EMA0.1",
++    "传感器13·衰减EMA0.1"
++   ]
++  }
++ ]
++}
+\ No newline at end of file
+diff --git a/member2/rules.py b/member2/rules.py
+new file mode 100644
+index 0000000..b2579fc
+--- /dev/null
++++ b/member2/rules.py
+@@ -0,0 +1,92 @@
++"""Member 2 · temporary decision rule: ``Pipeline.decide`` until member 3's LLM decision is in.
++
++Register in configs/harness.json::
++
++    "pipeline": {"diagnose": "member2.drift:DriftDiagnoser", "decide": "member2.rules:RuleDecider"}
++
++It turns ``Diagnosis.recommendation`` into a valid ``Decision``.  The platform requires
++at least one real model call per round, so it also asks the platform model one short
++question and quotes the answer in the rationale (the rule decides, not the model).
++Member 3 can reuse :func:`decision_from_diagnosis` as the fallback when the LLM call
++fails or returns something invalid.
++"""
++
++from __future__ import annotations
++
++import json
++import uuid
++
++from zhixun_harness.contracts import Decision
++
++ACTION_FOR = {
++    "retrain_full": "retrain_full",
++    "finetune": "finetune",
++    "retrain_recent": "retrain_recent",
++    "rollback": "rollback",
++    "no_update": "no_update",
++    "investigate": "no_update",       # not enough information: do not spend budget
++}
++SECONDS_PER_EPOCH_PER_1K_ROWS = 0.01  # rough CPU cost of the official MLP (UCI simulation)
++
++
++def _notes(diagnosis) -> dict:
++    try:
++        return json.loads(diagnosis.notes or "{}")
++    except ValueError:
++        return {}
++
++
++def decision_from_diagnosis(diagnosis, *, rows: int | None = None, rationale_prefix: str = "") -> Decision:
++    notes = _notes(diagnosis)
++    action = ACTION_FOR.get(diagnosis.recommendation, "no_update")
++    epochs = int(notes.get("epochs_hint") or (20 if action == "retrain_full" else 10))
++    if action in ("retrain_full", "finetune"):
++        params = {"epochs": epochs, "seed": 1}
++    elif action == "retrain_recent":
++        params = {"epochs": epochs, "seed": 1, "window_ratio": 0.5}
++    else:
++        params = {}
++    rows = rows if rows is not None else int((notes.get("rows") or {}).get("total") or 0)
++    cpu = round(params.get("epochs", 0) * rows / 1000 * SECONDS_PER_EPOCH_PER_1K_ROWS, 2)
++    drop = notes.get("perf_drop") if notes.get("perf_drop") is not None else notes.get("new_rows_drop")
++    rationale = (f"{rationale_prefix}[临时规则] 诊断：{notes.get('severity', '?')}，"
++                 f"{notes.get('metric', '指标')} 下降 {drop}（参考来源 {notes.get('reference_src')}），"
++                 f"漂移类型 {diagnosis.drift_type}。{notes.get('rule', '')} → 动作 {action} {params}")
++    return Decision(
++        decision_id=f"dec-{uuid.uuid4()}",
++        task_id=diagnosis.task_id,
++        stage_id=diagnosis.stage_id,
++        attempt_id=diagnosis.attempt_id,
++        based_on=diagnosis.diagnosis_id,
++        action=action,
++        params=params,
++        rationale=rationale[:3500],
++        estimated_cost={"cpu_seconds": cpu, "tokens": 0, "label_quota": 0},
++    )
++
++
++class RuleDecider:
++    """Implements ``decide(diagnosis, history, budget) -> Decision`` with the rule above."""
++
++    def __init__(self):
++        self.context = None
++
++    def bind_round(self, context):
++        self.context = context
++
++    def decide(self, diagnosis, history, budget) -> Decision:
++        gateway = getattr(self.context, "gateway", None)
++        notes = _notes(diagnosis)
++        reply = ""
++        if gateway is not None:
++            question = (f"工业模型本轮漂移诊断：严重程度 {notes.get('severity')}，"
++                        f"{notes.get('metric')} 下降 {notes.get('perf_drop')}，漂移类型 {diagnosis.drift_type}，"
++                        f"建议 {diagnosis.recommendation}。请用一句话评价这个建议是否合理。")
++            # never ask for more than the platform's per-call cap (rnd.max_output_tokens), or the
++            # SDK rejects the call with MAX_TOKENS_INVALID
++            cap = getattr(gateway, "max_output_tokens", None)
++            max_tokens = 64 if not isinstance(cap, int) or cap <= 0 else min(64, cap)
++            receipt = gateway.call([{"role": "user", "content": question}], max_tokens=max_tokens, temperature=0)
++            reply = (receipt.text or "").strip().replace("\n", " ")[:200]
++        prefix = f"[模型意见] {reply}\n" if reply else ""
++        return decision_from_diagnosis(diagnosis, rationale_prefix=prefix)
+diff --git a/member2/signals.py b/member2/signals.py
+new file mode 100644
+index 0000000..1ddb89e
+--- /dev/null
++++ b/member2/signals.py
+@@ -0,0 +1,174 @@
++"""Drift signals (pure NumPy, no state).  Used by member2.drift.DriftDiagnoser."""
++
++from __future__ import annotations
++
++import json
++import math
++
++import numpy as np
++
++N_BINS = 10
++EPS = 1e-4
++KS_C_ALPHA = 1.628          # two-sample KS coefficient c(alpha) for alpha = 0.01
++MINIMIZE = {"rmse", "mae", "mse", "nasa_score", "loss"}
++
++
++# --------------------------------------------------------------------------- metrics
++
++def macro_f1(y_true, y_pred, n_classes: int) -> float:
++    y_true = np.asarray(y_true)
++    y_pred = np.asarray(y_pred)
++    scores = []
++    for c in range(n_classes):
++        tp = np.sum((y_pred == c) & (y_true == c))
++        fp = np.sum((y_pred == c) & (y_true != c))
++        fn = np.sum((y_pred != c) & (y_true == c))
++        if tp + fp + fn:                       # class absent from both: not counted
++            scores.append(2 * tp / (2 * tp + fp + fn))
++    return float(np.mean(scores)) if scores else 0.0
++
++
++def rmse(y_true, y_pred) -> float:
++    return float(np.sqrt(np.mean((np.asarray(y_true, float) - np.asarray(y_pred, float)) ** 2)))
++
++
++def metric_value(name: str, task: str, y_true, output, n_classes: int | None = None) -> float:
++    """Compute ``name`` from model output (probabilities for classification)."""
++    if task == "classification":
++        pred = np.argmax(output, axis=1)
++        if name == "accuracy":
++            return float(np.mean(pred == np.asarray(y_true)))
++        return macro_f1(y_true, pred, n_classes or output.shape[1])
++    if name == "mae":
++        return float(np.mean(np.abs(np.asarray(y_true, float) - output)))
++    return rmse(y_true, output)
++
++
++def degradation(name: str, task: str, reference: float | None, current: float | None) -> float | None:
++    """How much worse ``current`` is than ``reference``; positive = worse.
++
++    Classification metrics (maximise): absolute drop.  Error metrics (minimise): relative rise.
++    """
++    if reference is None or current is None:
++        return None
++    if name in MINIMIZE or (task == "regression" and name not in ("r2",)):
++        return float((current - reference) / max(abs(reference), 1e-12))
++    return float(reference - current)
++
++
++# --------------------------------------------------------------------------- distributions
++
++def _edges(column: np.ndarray) -> np.ndarray:
++    return np.unique(np.quantile(column, np.linspace(0, 1, N_BINS + 1)[1:-1]))
++
++
++def _hist(column: np.ndarray, edges: np.ndarray) -> np.ndarray:
++    counts = np.bincount(np.searchsorted(edges, column, side="right"), minlength=len(edges) + 1)
++    return counts / max(counts.sum(), 1)
++
++
++def psi(reference: np.ndarray, current: np.ndarray) -> float:
++    """Population stability index of one column (decile bins of the reference)."""
++    edges = _edges(reference)
++    p = np.clip(_hist(reference, edges), EPS, None)
++    q = np.clip(_hist(current, edges), EPS, None)
++    return float(np.sum((q - p) * np.log(q / p)))
++
++
++def ks_stat(a: np.ndarray, b: np.ndarray) -> float:
++    a = np.sort(a)
++    b = np.sort(b)
++    grid = np.concatenate([a, b])
++    return float(np.max(np.abs(np.searchsorted(a, grid, "right") / len(a)
++                               - np.searchsorted(b, grid, "right") / len(b))))
++
++
++def ks_critical(n: int, m: int) -> float:
++    return KS_C_ALPHA * math.sqrt((n + m) / (n * m))
++
++
++def column_shift(x_ref: np.ndarray, x_new: np.ndarray, columns=None) -> dict:
++    """PSI, KS and mean shift (in reference SDs) per column."""
++    columns = range(x_ref.shape[1]) if columns is None else columns
++    out = {"psi": {}, "ks": {}, "shift_sd": {}}
++    crit = ks_critical(len(x_ref), len(x_new))
++    for j in columns:
++        a, b = x_ref[:, j], x_new[:, j]
++        sd = a.std()
++        out["psi"][j] = psi(a, b) if sd > 0 or b.std() > 0 else 0.0
++        out["ks"][j] = ks_stat(a, b)
++        out["shift_sd"][j] = float((b.mean() - a.mean()) / sd) if sd > 0 else 0.0
++    out["ks_critical"] = crit
++    return out
++
++
++def total_variation(p: np.ndarray, q: np.ndarray) -> float:
++    return float(0.5 * np.abs(np.asarray(p) - np.asarray(q)).sum())
++
++
++def class_distribution(y: np.ndarray, n_classes: int) -> np.ndarray:
++    return np.bincount(np.asarray(y, int), minlength=n_classes) / max(len(y), 1)
++
++
++# --------------------------------------------------------------------------- operating regimes (task C)
++
++def regime_keys(x: np.ndarray, setting_columns: list[int]) -> np.ndarray:
++    """One key per row from the rounded operating settings (C-MAPSS: 6 conditions)."""
++    if not setting_columns:
++        return np.zeros(len(x), dtype=np.int64)
++    rounded = np.round(x[:, setting_columns]).astype(np.int64)
++    _, keys = np.unique(rounded, axis=0, return_inverse=True)
++    return keys.ravel()
++
++
++def regime_standardize(x_ref, x_new, setting_columns):
++    """Standardize every non-setting column within its operating regime, using reference stats.
++
++    Without this, a change in *how often* each regime occurs looks like drift in every
++    sensor.  Returns (z_ref, z_new, info) where info has the regime shares and the share
++    of new rows in regimes the reference never saw.
++    """
++    if not setting_columns:
++        return x_ref, x_new, None
++    both = np.vstack([x_ref, x_new])
++    keys = regime_keys(both, setting_columns)
++    k_ref, k_new = keys[: len(x_ref)], keys[len(x_ref):]
++    z_ref = x_ref.astype(float).copy()
++    z_new = x_new.astype(float).copy()
++    other = [j for j in range(x_ref.shape[1]) if j not in setting_columns]
++    unseen = np.zeros(len(x_new), dtype=bool)
++    for key in np.unique(keys):
++        in_ref, in_new = k_ref == key, k_new == key
++        if in_ref.sum() < 2:
++            unseen |= in_new
++            continue
++        mean = x_ref[in_ref][:, other].mean(axis=0)
++        sd = x_ref[in_ref][:, other].std(axis=0)
++        sd[sd < 1e-12] = 1.0
++        z_ref[np.ix_(in_ref, other)] = (x_ref[in_ref][:, other] - mean) / sd
++        z_new[np.ix_(in_new, other)] = (x_new[in_new][:, other] - mean) / sd
++    n_keys = int(keys.max()) + 1
++    share_ref = np.bincount(k_ref, minlength=n_keys) / max(len(k_ref), 1)
++    share_new = np.bincount(k_new, minlength=n_keys) / max(len(k_new), 1)
++    info = {"regimes": n_keys, "regime_tv": total_variation(share_ref, share_new),
++            "unseen_regime_share": float(unseen.mean()) if len(unseen) else 0.0}
++    return z_ref[:, other], z_new[:, other], info | {"columns": other}
++
++
++# --------------------------------------------------------------------------- names
++
++def readable_name(path: str, dataset_key: str = "") -> str:
++    """Official checkpoint path (JSON list) -> short readable name."""
++    try:
++        parts = json.loads(path)
++    except (TypeError, ValueError):
++        return str(path)
++    text = ""
++    for kind, value in parts:
++        text += f"[{value}]" if kind == "index" else (("." if text else "") + str(value))
++    if dataset_key == "A" and text.startswith("features[") and len(parts) == 2:
++        j = int(parts[1][1])
++        kinds = ["ΔR稳态", "|ΔR|归一化", "上升EMA0.001", "上升EMA0.01", "上升EMA0.1",
++                 "衰减EMA0.001", "衰减EMA0.01", "衰减EMA0.1"]
++        return f"传感器{j // 8 + 1}·{kinds[j % 8]}"
++    return text
+diff --git a/member2/simulate.py b/member2/simulate.py
+new file mode 100644
+index 0000000..4c81b70
+--- /dev/null
++++ b/member2/simulate.py
+@@ -0,0 +1,173 @@
++"""Development tool: replay the UCI gas stream through member 2's real code path.
++
++Each simulated round uses the same pieces as the official path: rows go through
++``WorkspaceV2Source`` (official column order), ``track_rows`` marks new rows, a
++``RoundState`` keeps members/drift/ between rounds, ``DriftDiagnoser`` diagnoses,
++``RuleDecider`` decides, the official MLP is continued from the current checkpoint, and a
++validation gate promotes or keeps the candidate.
++
++Round r (r = 1..9) receives UCI batch r+1, split at random into a public half (70 % train
++/ 30 % validation, what the platform would show) and a hidden half (scoring only).  The
++training data each round is batch 1 plus every public training part so far, as the
++platform re-sends all data.  Score: hidden-half Macro-F1; G = (system - static) / (always -
++static) clipped to [0, 1], with "always retrain" standing in for the official full-label
++reference.
++
++    python -m member2.simulate --raw-dir <UCI Dataset folder> --package <cpu-a package> --seeds 0 1 2
++"""
++
++from __future__ import annotations
++
++import argparse
++import copy
++import json
++import statistics
++import sys
++import tempfile
++import time
++from pathlib import Path
++from types import SimpleNamespace
++
++import numpy as np
++
++from zhixun_harness.budget import BudgetState
++from zhixun_harness.codec import bind_stage, normalize_stage
++from zhixun_harness.contracts import ActiveModel, now_utc
++from zhixun_harness.hashing import file_sha256
++from zhixun_harness.official import import_baselines
++from zhixun_harness.round_state import RoundContext, RoundState, track_rows
++from zhixun_harness.sources import WorkspaceV2Source
++
++from . import signals as sig
++from .drift import DriftDiagnoser
++from .rules import RuleDecider, decision_from_diagnosis
++
++
++def _read_batches(raw_dir: Path):
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
++    import build_stages_a_uci as uci
++    return [uci.read_batch(raw_dir / f"batch{b}.dat", b) for b in range(1, 11)]
++
++
++def _bundles(train_rows, val_rows, classes, round_index):
++    rnd = SimpleNamespace(dataset_key="A", round_index=round_index,
++                          task={"task_type": "classification", "classes": classes},
++                          data=SimpleNamespace(training_rows=lambda: iter(train_rows),
++                                               validation_rows=lambda: iter(val_rows)))
++    source = WorkspaceV2Source(rnd)
++    descriptor = source.next()
++    bundle = bind_stage(normalize_stage(source.read(), source.profile), descriptor.stage_id)
++    val = bind_stage(normalize_stage(source.read_validation(), source.profile), descriptor.stage_id + "-validation")
++    return bundle, val
++
++
++def run(policy: str, batches, base_ckpt: Path, classes, seed: int, workdir: Path):
++    baselines = import_baselines()
++    workdir = Path(tempfile.mkdtemp(prefix=f"{policy}-{seed}-", dir=workdir))   # official save never overwrites
++    model = baselines.model.Model.load(base_ckpt)
++    k = len(classes)
++    rows_train = list(batches[0])
++    state = RoundState(workdir / f"state-{policy}-{seed}")
++    state.root.mkdir(parents=True, exist_ok=True)
++    reference = {}
++    diagnoser, decider = DriftDiagnoser(), RuleDecider()
++    out = []
++    for r, batch in enumerate(batches[1:], 1):
++        order = np.random.default_rng(seed * 1000 + r).permutation(len(batch))
++        half = len(order) // 2
++        cut = int(round(half * 0.7))
++        pub_tr = [batch[i] for i in order[:cut]]
++        pub_va = [batch[i] for i in order[cut:half]]
++        hidden = [batch[i] for i in order[half:]]
++        rows_train = rows_train + pub_tr
++        bundle, val = _bundles(rows_train, pub_va, classes, r)
++        hid, _ = _bundles(hidden, hidden[:2], classes, r)            # hidden half, same codec
++        ckpt = workdir / f"{policy}-{seed}-r{r}.npz"
++        model.save(ckpt)
++
++        def f1(m, b):
++            return sig.macro_f1(b.targets, m.predict(b.features).argmax(1), k)
++
++        current_val = f1(model, val)
++        diag_s = 0.0
++        if policy == "static":
++            action, params = "no_update", {}
++        elif policy == "always":
++            action, params = "retrain_full", {"epochs": 20}
++        else:
++            deltas = track_rows(state, {"train": bundle, "validation": val})
++            active = ActiveModel(task_id="A", checkpoint_uri="x.npz", checkpoint_sha256=file_sha256(ckpt),
++                                 stage_id=f"r{r}", activated_at=now_utc(), reason="initial")
++            ctx = RoundContext(dataset_key="A", round_index=r, state=state, active=active,
++                               parent_dir=ckpt.parent, eval_bundle=val, history=[], artifacts=[],
++                               checkpoint_path=ckpt, reference=reference.get(active.checkpoint_sha256, {}),
++                               new_rows=deltas["train"], new_validation_rows=deltas.get("validation"),
++                               gateway=None, gate={"metric_name": "macro_f1"})
++            diagnoser.bind_round(ctx)
++            decider.bind_round(ctx)
++            t0 = time.process_time()
++            diagnosis = diagnoser.diagnose(bundle, {"macro_f1": current_val}, BudgetState.from_config({}))
++            diag_s = time.process_time() - t0
++            decision = decision_from_diagnosis(diagnosis)
++            action, params = decision.action, decision.params
++        promoted, epochs = False, 0
++        if action not in ("no_update", "rollback"):
++            candidate = copy.deepcopy(model)
++            epochs = int(params.get("epochs", 10))
++            candidate.fit(bundle.features, bundle.targets, epochs)
++            cand_val = f1(candidate, val)
++            if cand_val >= current_val:                          # member-5-style gate
++                model, promoted = candidate, True
++                cand_path = workdir / f"{policy}-{seed}-r{r}-cand.npz"
++                model.save(cand_path)
++                reference[file_sha256(cand_path)] = {"at_activation": {"macro_f1": cand_val}}
++        out.append({"round": r, "batch": r + 1, "action": action, "epochs": epochs, "promoted": promoted,
++                    "hidden_f1": round(f1(model, hid), 4), "diagnose_cpu_s": round(diag_s, 3),
++                    "severity": diagnoser.last_report["severity"] if policy == "member2" else None,
++                    "drift_type": diagnosis.drift_type if policy == "member2" else None,
++                    "top": [t["name"] for t in diagnoser.last_report["top_features"][:2]] if policy == "member2" else None})
++    return out
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--raw-dir", required=True)
++    ap.add_argument("--package", required=True)
++    ap.add_argument("--seeds", type=int, nargs="+", default=[0])
++    ap.add_argument("--out", default=None)
++    args = ap.parse_args(argv)
++    package = Path(args.package)
++    classes = json.loads((Path(__file__).resolve().parents[1] / "vendor/baselines/configs/A.json").read_text())["classes"]
++    batches = _read_batches(Path(args.raw_dir))
++    results = {}
++    with tempfile.TemporaryDirectory() as tmp:
++        for seed in args.seeds:
++            for policy in ("static", "always", "member2"):
++                results[(policy, seed)] = run(policy, batches, package / "checkpoint.npz", classes, seed, Path(tmp))
++    summary = []
++    for policy in ("static", "always", "member2"):
++        per_seed = []
++        for seed in args.seeds:
++            rows, st, up = results[(policy, seed)], results[("static", seed)], results[("always", seed)]
++            gs = [None if u["hidden_f1"] - s["hidden_f1"] <= 1e-9 else
++                  float(np.clip((x["hidden_f1"] - s["hidden_f1"]) / (u["hidden_f1"] - s["hidden_f1"]), 0, 1))
++                  for x, s, u in zip(rows, st, up)]
++            per_seed.append({"mean_f1": statistics.mean(x["hidden_f1"] for x in rows),
++                             "worst_f1": min(x["hidden_f1"] for x in rows),
++                             "mean_G": statistics.mean(g for g in gs if g is not None),
++                             "updates": sum(x["promoted"] for x in rows),
++                             "epochs": sum(x["epochs"] for x in rows),
++                             "diag_s": max(x["diagnose_cpu_s"] for x in rows)})
++        summary.append({"policy": policy, **{k: round(statistics.mean(p[k] for p in per_seed), 4)
++                                             for k in per_seed[0]},
++                        "mean_f1_by_seed": [round(p["mean_f1"], 4) for p in per_seed]})
++    report = {"seeds": args.seeds, "summary": summary,
++              "member2_rounds_seed0": results[("member2", args.seeds[0])]}
++    text = json.dumps(report, ensure_ascii=False, indent=1)
++    if args.out:
++        Path(args.out).write_text(text, encoding="utf-8")
++    print(text)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_image.py b/tests/test_image.py
+index b5a97af..8937e3d 100644
+--- a/tests/test_image.py
++++ b/tests/test_image.py
+@@ -101,3 +101,28 @@ def test_sigterm_stops_the_container_promptly():
+     code = process.wait(timeout=20)
+     assert time.monotonic() - began < 5, "SIGTERM was ignored (PID 1 without a handler)"
+     assert code == 143
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_member2_round_in_image():
++    """Member 2 with the real checkpoint mounted: diagnoses severe drift on the official split."""
++    start = build_start(2)
++    start["task_contract"]["public_projection"] = {"train_path": "/data/train.jsonl",
++                                                    "validation_path": "/data/validation.jsonl"}
++    process = subprocess.Popen(
++        ["docker", "run", "--rm", "-i", *LOCKED, "-e", "CONTEST_CONFIG=/app/configs/harness.member2.json",
++         "-v", f"{PACKAGE / 'public'}:/data:ro",
++         "-v", f"{PACKAGE / 'checkpoint.npz'}:/previous/checkpoint.npz:ro",
++         IMAGE, "train"],
++        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
++    host = Host(start)
++    host.serve(process)
++    process.wait(timeout=300)
++    if host.failure:
++        raise host.failure
++    assert process.returncode == 0, process.stderr.read()
++    entry = json.loads(host.uploaded("state")[0]["evidence/rounds.jsonl"].decode().splitlines()[-1])
++    notes = json.loads(entry["diagnosis"]["notes"])
++    assert notes["model"] == "loaded" and notes["severity"] == "severe"
++    assert abs(notes["current"] - 0.714) < 0.001          # official validation Macro-F1
++    assert entry["decision"]["action"] == "retrain_full"
+diff --git a/tests/test_member2.py b/tests/test_member2.py
+new file mode 100644
+index 0000000..65c9e04
+--- /dev/null
++++ b/tests/test_member2.py
+@@ -0,0 +1,230 @@
++"""Member 2: drift diagnosis and the temporary decision rule."""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++from types import SimpleNamespace
++
++import numpy as np
++import pytest
++
++from member2 import signals as sig
++from member2.drift import TH, UNLIMITED, DriftDiagnoser
++from member2.rules import RuleDecider, decision_from_diagnosis
++from zhixun_harness.budget import BudgetState
++from zhixun_harness.contracts import Diagnosis
++from zhixun_harness.official import import_baselines
++from zhixun_harness.pipeline import ModelReceipt
++from zhixun_harness.round_state import RoundState, RowDelta
++
++ROOT = Path(__file__).resolve().parents[1]
++PACKAGE_A = ROOT / "cpu-a-guide-20261110-v1"
++CLASSES = ("a", "b", "c")
++
++
++# ----------------------------------------------------------------------------- helpers
++
++def _data(n, rng, shift=0.0, flip=0.0):
++    """3 classes separated along the first two features; ``flip`` relabels a share at random."""
++    y = rng.integers(0, 3, n)
++    centers = np.array([[0, 0], [4, 0], [0, 4]], float)
++    x = np.hstack([centers[y] + rng.normal(size=(n, 2)), rng.normal(size=(n, 4))]) + shift
++    if flip:
++        noisy = rng.random(n) < flip
++        y = np.where(noisy, rng.integers(0, 3, n), y)
++    return x, y
++
++
++def _model(tmp_path, x, y):
++    baselines = import_baselines()
++    paths = [json.dumps([["key", "features"], ["index", j]], separators=(",", ":")) for j in range(x.shape[1])]
++    model = baselines.model.Model("classification", paths, list(CLASSES), x, y, seed=1)
++    model.fit(x, y, 30)
++    path = tmp_path / "model.npz"
++    if path.exists():
++        path.unlink()
++    model.save(path)
++    return path
++
++
++def _bundle(x, y, stage="round-0002"):
++    return SimpleNamespace(task_type="classification", task_id="T", stage_id=stage, classes=CLASSES,
++                           features=x, targets=y, sample_count=len(x))
++
++
++class _Gateway:
++    def __init__(self):
++        self.calls = []
++
++    def call(self, messages, **options):
++        self.calls.append(messages)
++        return ModelReceipt(f"call-{len(self.calls)}", "建议合理。", {})
++
++
++def _context(tmp_path, *, checkpoint=None, x_old=None, x_new=None, val=None, reference=None,
++             round_index=2, sha="sha256:" + "a" * 64, gateway=None):
++    state = RoundState(tmp_path / "state")
++    state.root.mkdir(parents=True, exist_ok=True)
++    mask = None
++    if x_old is not None:
++        mask = RowDelta(np.r_[np.zeros(len(x_old), bool), np.ones(len(x_new), bool)], "id", len(x_old))
++    return SimpleNamespace(dataset_key="T", round_index=round_index, state=state, member_dir=state.member_dir,
++                           active=SimpleNamespace(checkpoint_sha256=sha), checkpoint_path=checkpoint,
++                           eval_bundle=None if val is None else _bundle(*val, stage="v"),
++                           new_rows=mask, reference=reference or {}, history=[{"id": "hist-1"}],
++                           gate={"metric_name": "macro_f1"}, gateway=gateway)
++
++
++def _run(ctx, x, y, current_eval=None, budget=None):
++    diagnoser = DriftDiagnoser()
++    diagnoser.bind_round(ctx)
++    return diagnoser.diagnose(_bundle(x, y), current_eval or {}, budget or BudgetState.from_config({})), diagnoser
++
++
++# ----------------------------------------------------------------------------- behaviour
++
++def test_no_drift_keeps_model(tmp_path):
++    rng = np.random.default_rng(0)
++    x_old, y_old = _data(600, rng)
++    x_new, y_new = _data(300, rng)
++    val = _data(300, rng)
++    ckpt = _model(tmp_path, x_old, y_old)
++    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val)
++    diag, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
++    assert isinstance(diag, Diagnosis)
++    assert d.last_report["severity"] == "none" and diag.recommendation == "no_update"
++    assert diag.drift_detected is False and diag.drift_type == "none"
++    notes = json.loads(diag.notes)
++    assert len(diag.notes) <= 4096 and notes["split"] == "old_vs_new_train"
++    assert diag.evidence_ids == ("hist-1",)
++
++
++def test_label_change_is_severe_concept_or_mixed(tmp_path):
++    rng = np.random.default_rng(1)
++    x_old, y_old = _data(600, rng)
++    x_new, y_new = _data(300, rng, flip=0.8)            # the input->label relation changed
++    val = _data(300, rng, flip=0.8)
++    ckpt = _model(tmp_path, x_old, y_old)
++    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val)
++    diag, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
++    assert d.last_report["severity"] == "severe" and diag.drift_detected
++    assert diag.drift_type in ("concept", "mixed") and diag.recommendation == "retrain_full"
++    assert diag.drift_score > 1.0                         # 1.0 == severe threshold
++    assert diag.baseline_metrics and "macro_f1" in diag.baseline_metrics
++
++
++def test_input_shift_without_harm_is_covariate_only(tmp_path):
++    rng = np.random.default_rng(2)
++    x_old, y_old = _data(600, rng)
++    x_new, y_new = _data(300, rng)
++    x_new[:, 3:] += 3.0                                    # irrelevant features move a lot
++    val = (x_new.copy(), y_new.copy())
++    ckpt = _model(tmp_path, x_old, y_old)
++    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val,
++                   reference={"at_activation": {"macro_f1": sig.macro_f1(
++                       y_new, import_baselines().model.Model.load(ckpt).predict(x_new).argmax(1), 3)}})
++    diag, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
++    assert d.last_report["severity"] == "none"
++    assert diag.drift_type == "covariate" and not diag.drift_detected
++    assert d.last_report["reference_src"] == "at_activation"
++    assert d.last_report["signals"]["psi_mean"] > TH["psi_mean"]
++
++
++def test_regimes_explain_a_change_in_operating_mix():
++    rng = np.random.default_rng(3)
++    regimes = rng.integers(0, 3, 4000)
++    setting = regimes * 10.0
++    sensor = regimes * 50.0 + rng.normal(size=4000)      # depends on regime only
++    x = np.c_[sensor, setting]
++    ref, new = x[(regimes == 0) | (rng.random(4000) < 0.2)], x[(regimes == 2) | (rng.random(4000) < 0.2)]
++    raw = sig.psi(ref[:, 0], new[:, 0])
++    za, zb, info = sig.regime_standardize(ref, new, [1])
++    assert raw > 1.0 and sig.psi(za[:, 0], zb[:, 0]) < 0.1 and info["regime_tv"] > 0.3
++
++
++def test_without_model_or_reference_it_asks_to_investigate(tmp_path):
++    rng = np.random.default_rng(4)
++    x, y = _data(200, rng)
++    ctx = _context(tmp_path)                              # no checkpoint, no reference, no new-row split
++    diag, d = _run(ctx, x, y, current_eval={"macro_f1": 0.8})
++    assert diag.recommendation == "investigate" and diag.drift_type == "unknown"
++    assert d.last_report["model"] == "no checkpoint path"
++    assert decision_from_diagnosis(diag).action == "no_update"
++
++
++def test_budget_is_reported_and_respected(tmp_path):
++    rng = np.random.default_rng(5)
++    x_old, y_old = _data(400, rng)
++    x_new, y_new = _data(200, rng, flip=0.8)
++    ckpt = _model(tmp_path, x_old, y_old)
++    budget = BudgetState.from_config({"cpu_seconds": 10, "tokens": None})
++    budget.record_usage(cpu_seconds=11)
++    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=_data(200, rng, flip=0.8))
++    diag, _ = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new], budget=budget)
++    assert diag.recommendation == "no_update"             # severe, but CPU is used up
++    assert diag.budget_remaining["cpu_seconds"] == 0 and diag.budget_remaining["tokens"] == UNLIMITED
++
++
++def test_history_and_first_seen_reference_persist(tmp_path):
++    rng = np.random.default_rng(6)
++    x_old, y_old = _data(600, rng)
++    x_new, y_new = _data(300, rng)
++    ckpt = _model(tmp_path, x_old, y_old)
++    val = _data(300, rng)
++    first, _ = _run(_context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val, round_index=2),
++                    np.vstack([x_old, x_new]), np.r_[y_old, y_new])
++    second, d = _run(_context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val, round_index=3),
++                     np.vstack([x_old, x_new]), np.r_[y_old, y_new])
++    assert d.last_report["reference_src"] == "first_seen_round_2"
++    history = json.loads((tmp_path / "state/members/drift/history.json").read_text())
++    assert [h["round"] for h in history] == [2, 3]
++
++
++def test_rule_decider_makes_one_call_and_valid_decisions(tmp_path):
++    rng = np.random.default_rng(7)
++    x_old, y_old = _data(600, rng)
++    x_new, y_new = _data(300, rng, flip=0.8)
++    ckpt = _model(tmp_path, x_old, y_old)
++    gateway = _Gateway()
++    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=_data(300, rng, flip=0.8),
++                   gateway=gateway)
++    diag, _ = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
++    decider = RuleDecider()
++    decider.bind_round(ctx)
++    decision = decider.decide(diag, [], None)
++    assert len(gateway.calls) == 1                         # platform rule: one real model call per round
++    assert decision.action == "retrain_full" and decision.params == {"epochs": 20, "seed": 1}
++    assert decision.based_on == diag.diagnosis_id and "[临时规则]" in decision.rationale
++    assert "建议合理" in decision.rationale
++
++
++@pytest.mark.skipif(not PACKAGE_A.is_dir(), reason="reference package is not present")
++def test_official_package_a(tmp_path):
++    baselines = import_baselines()
++    classes = json.loads((ROOT / "vendor/baselines/configs/A.json").read_text())["classes"]
++    tr = baselines.data.read_dataset(PACKAGE_A / "public/train.jsonl", "classification", classes)
++    va = baselines.data.read_dataset(PACKAGE_A / "public/validation.jsonl", "classification", classes)
++    official_val_f1 = json.loads((PACKAGE_A / "training.json").read_text())
++    ctx = _context(tmp_path, checkpoint=PACKAGE_A / "checkpoint.npz", x_old=tr["x"], x_new=va["x"],
++                   val=(va["x"], va["y"]))
++    bundle = SimpleNamespace(task_type="classification", task_id="A", stage_id="round-0002",
++                             classes=tuple(classes), features=np.vstack([tr["x"], va["x"]]),
++                             targets=np.r_[tr["y"], va["y"]], sample_count=len(tr["x"]) + len(va["x"]))
++    ctx.dataset_key = "A"
++    diagnoser = DriftDiagnoser()
++    diagnoser.bind_round(ctx)
++    diag = diagnoser.diagnose(bundle, {}, BudgetState.from_config({}))
++    report = diagnoser.last_report
++    expected = [v for v in _walk(official_val_f1) if abs(v - 0.714) < 0.01]
++    assert expected and abs(report["current"] - expected[0]) < 1e-4    # same number as the official report
++    assert report["severity"] == "severe" and diag.recommendation == "retrain_full"
++    assert report["top_features"][0]["name"].startswith("传感器")
++
++
++def _walk(value):
++    if isinstance(value, dict):
++        for item in value.values():
++            yield from _walk(item)
++    elif isinstance(value, (int, float)) and not isinstance(value, bool):
++        yield float(value)
+diff --git a/tests/test_round_protocol.py b/tests/test_round_protocol.py
+index ad3e215..bc2fcc4 100644
+--- a/tests/test_round_protocol.py
++++ b/tests/test_round_protocol.py
+@@ -421,3 +421,17 @@ def test_sigterm_exits_promptly(tmp_path):
+     process.send_signal(signal.SIGTERM)
+     assert process.wait(timeout=10) == 128 + signal.SIGTERM
+     assert time.monotonic() - began < 5
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_round_with_member2_registered(tmp_path):
++    """configs/harness.member2.json: member 2 diagnoses and decides, other roles stay placeholders."""
++    env = {"CONTEST_CONFIG": str(ROOT / "configs" / "harness.member2.json")}
++    host = run_train(build_start(2), tmp_path, extra_env=env)
++    entry = _ledger(host.uploaded("state")[0])[-1]
++    notes = json.loads(entry["diagnosis"]["notes"])
++    assert notes["v"] == "member2-drift-v1"
++    assert entry["decision"]["rationale"].count("[临时规则]") == 1
++    assert len(host.record["model_call_ids"]) == 1
++    assert entry["failure"] is None
++    assert "members/drift/history.json" in host.uploaded("state")[0]
+diff --git "a/\345\267\262\345\256\214\346\210\220.md" "b/\345\267\262\345\256\214\346\210\220.md"
+index 33e3881..62cb684 100644
+--- "a/\345\267\262\345\256\214\346\210\220.md"
++++ "b/\345\267\262\345\256\214\346\210\220.md"
+@@ -2,6 +2,12 @@
+ 
+ 更新日期：2026-11-19
+ 
++## 成员 2：漂移分析与预算（2026-11-19）
++
++- `member2/`：`DriftDiagnoser`（diagnose）、`RuleDecider`（临时决策规则）；`configs/harness.member2.json` 启用
++- UCI 3 种子模拟：平均 F1 0.951（每轮都更新 0.952），G 0.994，训练轮数少 11%；C 任务按工况分组，误报 PSI 2.25 → 0.375
++- 测试：`tests/test_member2.py` 9 项 + 协议 1 项 + 镜像 1 项
++
+ ## 成员 1：Harness 控制面
+ 
+ - `zhixun_harness/`：契约、数据校验、哈希、artifact 事务、预算、编排、workspace.v2 适配
+@@ -27,7 +33,7 @@
+ ## 尚未完成
+ 
+ - 平台上的 `/workspace` 是否对非 root 用户（65534）可写，需在首次试运行时确认
+-- 成员 2–5 的算法仍是 `fakes.py` 中的假实现，不可得分
++- 成员 3–5 的算法仍是 `fakes.py` 中的假实现；成员 2 已完成，默认配置尚未切换（见 `configs/harness.member2.json`）
+ 
+ ## 常用命令
+ 
+-- 
+2.43.0
+

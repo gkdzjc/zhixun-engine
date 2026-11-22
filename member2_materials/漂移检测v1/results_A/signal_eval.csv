@@ -1,0 +1,10 @@
+﻿signal,threshold,spearman_vs_true_drop,detect_rate,false_alarm_rate
+perf_drop,0.05,0.989,1.0,0.111
+psi_mean,0.2,0.199,1.0,1.0
+psi_frac_gt,0.5,-0.125,0.944,0.667
+ks_frac_sig,0.5,0.367,1.0,1.0
+mean_shift,1.0,0.332,0.111,0.0
+clip_rate,0.01,-0.123,0.111,0.111
+conf_drop,0.05,0.688,0.667,0.0
+pred_tv,0.2,0.527,0.778,0.444
+label_tv,0.2,0.069,0.611,0.444

@@ -1,0 +1,6 @@
+﻿policy,mean_hidden_f1,worst_hidden_f1,mean_G,G_rounds,updates,train_epochs,cpu_seconds
+static,0.4339,0.1798,0.0,9,0,0,0.14
+always,0.9482,0.8248,1.0,9,9,180,1.84
+always_gate,0.9482,0.8248,1.0,9,9,180,1.85
+rule_v0,0.6089,0.288,0.344,9,1,20,0.26
+rule_v1,0.9511,0.8248,1.0,9,8,140,1.34

@@ -1,0 +1,530 @@
+From eb5b9ae9e585ddd09e2cb5c75316c501788f6704 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 19 Nov 2026 01:50:58 -0500
+Subject: [PATCH 4/5] =?UTF-8?q?feat:=20=E7=BB=99=E6=88=90=E5=91=98=202=20?=
+ =?UTF-8?q?=E8=A1=A5=E9=BD=90=E6=96=B0=E6=95=B0=E6=8D=AE=E6=A0=87=E8=AE=B0?=
+ =?UTF-8?q?=E3=80=81=E5=BD=93=E5=89=8D=E6=A8=A1=E5=9E=8B=E4=B8=8E=E5=8F=82?=
+ =?UTF-8?q?=E8=80=83=E6=88=90=E7=BB=A9?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+平台每轮下发全部历史数据，没有标记新行；diagnose 也拿不到当前模型、状态目录和参考成绩。现在：
+- context.new_rows / new_validation_rows：RowDelta，new_mask 与 bundle.ids 同序；
+  首轮全部算新，之后按样本 id 比对，id 全部对不上时改按特征+标签内容比对；
+  见过的样本以 64 位摘要存在 harness/seen_rows.npz（C 规模约 2MB、0.3 秒/轮）
+- context.checkpoint_path：当前模型检查点，经 SDK 摘要核对
+- context.reference：当前模型被换上时的成绩（优先平台验证摘要）与上一轮成绩，取自证据账本
+- 证据账本记入 submit_candidate 返回的平台验证摘要、每轮新行统计和参考成绩
+- 接口契约第七节补充说明；新增协议测试与单元测试
+
+python -m pytest -q：61 passed
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019vExMgUb3WDz2wLKwd9mdk
+---
+ README.md                                 |   2 +
+ docs/interface-contract.md                |  28 +++++
+ tests/round_state_submission.py           |  20 +++-
+ tests/test_round_protocol.py              |  41 ++++++-
+ tests/test_round_state.py                 |  53 ++++++++-
+ zhixun_harness/round_runner.py            |  22 +++-
+ zhixun_harness/round_state.py             | 128 ++++++++++++++++++++++
+ "\345\267\262\345\256\214\346\210\220.md" |   1 +
+ 8 files changed, 288 insertions(+), 7 deletions(-)
+
+diff --git a/README.md b/README.md
+index 147c35e..1931d98 100644
+--- a/README.md
++++ b/README.md
+@@ -866,6 +866,8 @@ python -m zhixun_harness.orchestrator \
+ - `/state` 在每轮开始时打开可写副本，本轮结束统一保存。各成员通过 `bind_round(context)` 拿到
+   `context.member_dir("drift" / "decision" / "training" / "evaluation")` 存自己的跨轮数据。
+ - 预算已用量存在 `/state/harness/budget.json`，跨轮累计，并记入每轮 CPU 时间与大模型 Token。
++- 每轮数据含全部历史，`context.new_rows.new_mask` 标出新来的行（按 id，id 变了按内容）；
++  `context.checkpoint_path` 是当前模型检查点，`context.reference` 是它被换上时和上一轮的成绩。
+ - 回滚会真正选回早期产物：按决定里的 `target_checkpoint_sha256`，或从证据账本找当前模型的上一个版本；
+   没有可回滚的目标时保留当前模型并说明原因。详见 `docs/interface-contract.md` 第七节。
+ 
+diff --git a/docs/interface-contract.md b/docs/interface-contract.md
+index 371b907..dfb9b5d 100644
+--- a/docs/interface-contract.md
++++ b/docs/interface-contract.md
+@@ -126,6 +126,9 @@ def bind_round(self, context: RoundContext) -> None: ...
+ | `history` | `rnd.history()` 的记录 |
+ | `artifacts` | 平台本轮提供的本数据集早期产物回执 |
+ | `limits` | `rnd.limits` |
++| `checkpoint_path` | 当前模型检查点文件，已由 SDK 核对摘要；拿不到时为 `None` |
++| `reference` | 当前模型此前的成绩，见下文「参考成绩」 |
++| `new_rows` / `new_validation_rows` | 训练集 / 验证集哪些行是新来的，见下文「新数据标记」 |
+ | `member_dir(name)` | 本成员的跨轮目录 |
+ 
+ ### 每个成员自己的状态目录
+@@ -144,6 +147,31 @@ def bind_round(self, context: RoundContext) -> None: ...
+ `StageDataError` 并列出最占地方的目录。建议每个成员只放少量文件，持续增长的数据追加到同一个文件里。
+ 本轮失败时不会保存，下一轮看到的仍是上一次成功保存的状态。
+ 
++### 新数据标记
++
++平台每轮下发的是**到目前为止的全部数据**。`context.new_rows` 是一个 `RowDelta`：
++
++- `new_mask`：布尔数组，和训练 `bundle.ids` 同序，`True` 表示前几轮没出现过；
++- `new_count`、`total`、`to_dict()`：数量汇总；
++- `method`：首轮为 `first_round`（全部算新）；之后按样本 id 比对（`id`）；如果平台每轮重发 id、
++  id 一个都对不上，就改按“特征 + 标签”内容比对（`content`）。
++
++见过的样本以 64 位摘要存在 `harness/seen_rows.npz`（C 任务约 2MB），每轮约 0.3 秒。
++用法：`x_new = bundle.features[context.new_rows.new_mask]`。
++
++### 参考成绩
++
++`context.reference` 来自证据账本：
++
++| 键 | 含义 |
++| --- | --- |
++| `at_activation` | 当前模型被换上那一轮测得的成绩：优先用平台 `submit_candidate` 返回的公开验证摘要，没有就用成员 5 的 `candidate_metrics` |
++| `activated_in_round` | 被换上的轮次 |
++| `last_round` / `last_round_index` | 当前模型在最近一轮作为在线模型时的 `current_metrics` |
++
++初始检查点没有“被换上”的记录，第一轮这两项为 `None`。成员 2 可以用
++`reference["at_activation"]`（或 `last_round`）和本轮的 `current_eval` 对比，算出“掉了多少分”。
++
+ ### 预算跨轮累计
+ 
+ `BudgetState` 的已用量（`cpu_seconds`、`tokens`、`label_quota`、`stages`）存在
+diff --git a/tests/round_state_submission.py b/tests/round_state_submission.py
+index 3001eb7..97f30f0 100644
+--- a/tests/round_state_submission.py
++++ b/tests/round_state_submission.py
+@@ -1,4 +1,5 @@
+-"""Test-only submission: fake pipeline that can force a rollback and uses a member slot."""
++"""Test-only submission: fake pipeline that uses its member slot, can force a rollback,
++and records what member 2 receives so the protocol tests can inspect it."""
+ 
+ import json
+ import os
+@@ -14,12 +15,25 @@ class SlotPipeline(FakePipeline):
+ 
+     def bind_round(self, context):
+         self.context = context
+-        slot = context.member_dir("drift")
+-        counter = slot / "rounds_seen.json"
++        counter = context.member_dir("drift") / "rounds_seen.json"
+         seen = json.loads(counter.read_text()) if counter.is_file() else {"rounds": []}
+         seen["rounds"].append(context.round_index)
+         counter.write_text(json.dumps(seen))
+ 
++    def diagnose(self, bundle, current_eval, budget):
++        ctx = self.context
++        mask = ctx.new_rows.new_mask
++        (ctx.member_dir("drift") / "context.json").write_text(json.dumps({
++            "new_rows": ctx.new_rows.to_dict(),
++            "new_ids": [bundle.ids[i] for i in range(bundle.sample_count) if mask[i]][:50],
++            "new_validation_rows": ctx.new_validation_rows.to_dict() if ctx.new_validation_rows else None,
++            "reference": ctx.reference,
++            "has_checkpoint_path": ctx.checkpoint_path is not None,
++            "active_sha256": ctx.active.checkpoint_sha256,
++            "current_eval": dict(current_eval),
++        }))
++        return super().diagnose(bundle, current_eval, budget)
++
+     def decide(self, diagnosis, history, budget):
+         decision = super().decide(diagnosis, history, budget)   # keeps the real model call
+         if os.environ.get("ZH_TEST_DECIDE") != "rollback":
+diff --git a/tests/test_round_protocol.py b/tests/test_round_protocol.py
+index dcfe69e..e74318b 100644
+--- a/tests/test_round_protocol.py
++++ b/tests/test_round_protocol.py
+@@ -116,7 +116,7 @@ class Host:
+                 for item in self.uploads.values() if item["kind"] == kind]
+ 
+ 
+-def build_start(round_index: int, state_path: str | None = None) -> dict:
++def build_start(round_index: int, state_path: str | None = None, train_path: str | None = None) -> dict:
+     checkpoint = PACKAGE / "checkpoint.npz"
+     sha = "sha256:" + __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest()
+     return {
+@@ -131,7 +131,7 @@ def build_start(round_index: int, state_path: str | None = None) -> dict:
+             "classes": ["Ethanol", "Ethylene", "Ammonia", "Acetaldehyde", "Acetone", "Toluene"],
+             "feature_count": 128,
+             "public_projection": {
+-                "train_path": str(PACKAGE / "public" / "train.jsonl"),
++                "train_path": train_path or str(PACKAGE / "public" / "train.jsonl"),
+                 "validation_path": str(PACKAGE / "public" / "validation.jsonl"),
+             },
+         },
+@@ -326,3 +326,40 @@ def test_budget_and_member_slots_persist_across_rounds(tmp_path):
+     assert (b1["stages"], b2["stages"]) == (1, 2)          # no longer reset every round
+     assert b2["cpu_seconds"] > b1["cpu_seconds"] > 0
+     assert json.loads(s2["members/drift/rounds_seen.json"]) == {"rounds": [2, 3]}
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_member2_gets_new_rows_reference_and_model(tmp_path):
++    sub = "tests.round_state_submission"
++    first = run_train(build_start(2), tmp_path / "r1", submission=sub)
++    s1 = first.uploaded("state")[0]
++    ctx1 = json.loads(s1["members/drift/context.json"])
++    assert ctx1["new_rows"]["method"] == "first_round"
++    assert ctx1["new_rows"]["new"] == ctx1["new_rows"]["total"] > 0
++    assert ctx1["reference"]["at_activation"] is None          # initial checkpoint: nothing recorded yet
++
++    # next round: the platform sends all old rows again plus 20 new ones
++    train = (PACKAGE / "public" / "train.jsonl").read_text(encoding="utf-8").splitlines()
++    extra = read_jsonl(PACKAGE / "public" / "validation.jsonl", limit=20)
++    grown = tmp_path / "train-round3.jsonl"
++    grown.write_text("\n".join(train + [json.dumps(row, ensure_ascii=False) for row in extra]) + "\n",
++                     encoding="utf-8")
++    promoted = first.uploaded("candidate")[0]["checkpoint.npz"]
++    start = build_start(3, state_path=_write_state(s1, tmp_path / "state1"), train_path=str(grown))
++    start["parent_checkpoint_sha256"] = "sha256:" + __import__("hashlib").sha256(promoted).hexdigest()
++    start["parent_artifact"] = _receipt("model-2", promoted)
++    second = run_train(start, tmp_path / "r2", submission=sub)
++    s2 = second.uploaded("state")[0]
++    ctx2 = json.loads(s2["members/drift/context.json"])
++
++    assert ctx2["new_rows"] == {"total": len(train) + 20, "new": 20, "old": len(train),
++                                "method": "id", "previously_seen": len(train)}
++    assert ctx2["new_ids"] == [row["id"] for row in extra]
++    assert ctx2["new_validation_rows"]["new"] == 0
++    # reference: what this model scored when it was promoted in round 2, and in its last round
++    assert ctx2["reference"]["activated_in_round"] == 2
++    assert ctx2["reference"]["at_activation"] == _ledger(s1)[-1]["evaluation"]["candidate_metrics"]
++    assert ctx2["active_sha256"] == start["parent_checkpoint_sha256"]
++    entry = _ledger(s2)[-1]
++    assert entry["new_rows"]["train"]["new"] == 20
++    assert entry["reference_metrics"]["activated_in_round"] == 2
+diff --git a/tests/test_round_state.py b/tests/test_round_state.py
+index a8efe68..1cc0aa0 100644
+--- a/tests/test_round_state.py
++++ b/tests/test_round_state.py
+@@ -3,11 +3,14 @@
+ import hashlib
+ import json
+ 
++import numpy as np
+ import pytest
+ 
+ from zhixun_harness.budget import BudgetState
+ from zhixun_harness.errors import StageDataError
+-from zhixun_harness.round_state import RoundState, resolve_rollback
++from zhixun_harness import round_runner
++from zhixun_harness.round_state import (RoundState, compute_delta, reference_metrics,
++                                         resolve_rollback, row_keys)
+ 
+ 
+ def receipt(artifact_id, content: bytes):
+@@ -80,3 +83,51 @@ def test_rollback_refuses_unknown_or_tampered_targets():
+     assert tampered.artifact_id is None
+     first_round = resolve_rollback(parent_artifact_id="m1", artifacts=[receipt("m1", b"one")], ledger=[])
+     assert first_round.artifact_id is None and "no promotion" in first_round.problem
++
++
++def test_new_rows_by_id_then_by_content():
++    seen_ids, seen_rows = np.array([1, 2, 3], np.uint64), np.array([10, 20, 30], np.uint64)
++    first = compute_delta(np.array([1, 2], np.uint64), np.array([10, 20], np.uint64), None, None)
++    assert first.method == "first_round" and first.new_count == 2
++    by_id = compute_delta(np.array([1, 2, 3, 4], np.uint64), np.array([10, 20, 30, 40], np.uint64), seen_ids, seen_rows)
++    assert by_id.method == "id" and by_id.new_mask.tolist() == [False, False, False, True]
++    # ids were re-issued, contents are the same -> match by content instead
++    renamed = compute_delta(np.array([7, 8, 9, 6], np.uint64), np.array([10, 20, 30, 40], np.uint64), seen_ids, seen_rows)
++    assert renamed.method == "content" and renamed.new_mask.tolist() == [False, False, False, True]
++
++
++def test_row_keys_ignore_negative_zero():
++    from types import SimpleNamespace
++    a = SimpleNamespace(features=np.array([[0.0, 1.0]]), targets=np.array([1]))
++    b = SimpleNamespace(features=np.array([[-0.0, 1.0]]), targets=np.array([1]))
++    c = SimpleNamespace(features=np.array([[0.0, 1.0]]), targets=np.array([2]))
++    assert row_keys(a)[0] == row_keys(b)[0] != row_keys(c)[0]
++
++
++def test_reference_metrics_from_ledger():
++    ledger = [
++        {"round_index": 1, "platform": {"parent_artifact_id": "m1"}, "current_metrics": {"f1": 0.7},
++         "selected_artifact_id": "m2", "record": {"final_action": "promote"},
++         "evaluation": {"candidate_metrics": {"f1": 0.9}}, "platform_summary": {"metrics": {"f1": 0.88}}},
++        {"round_index": 2, "platform": {"parent_artifact_id": "m2"}, "current_metrics": {"f1": 0.8},
++         "selected_artifact_id": "m2", "record": {"final_action": "keep"}},
++    ]
++    ref = reference_metrics(ledger, "m2")
++    assert ref["at_activation"] == {"f1": 0.88}          # platform's own measurement wins
++    assert ref["activated_in_round"] == 1
++    assert (ref["last_round"], ref["last_round_index"]) == ({"f1": 0.8}, 2)
++    assert reference_metrics(ledger, "m1")["at_activation"] is None
++
++
++def test_parent_checkpoint_path_uses_sdk_check(tmp_path):
++    from types import SimpleNamespace
++    ckpt = tmp_path / "checkpoint.npz"
++    ckpt.write_bytes(b"x")
++    ok = SimpleNamespace(parent=SimpleNamespace(descriptor={"checkpoint_paths": ["checkpoint.npz"]},
++                                                path=lambda name: tmp_path / name))
++    assert round_runner._parent_checkpoint_path(ok) == ckpt
++
++    def refuse(name):
++        raise RuntimeError("PARENT_DIGEST_MISMATCH")
++    bad = SimpleNamespace(parent=SimpleNamespace(descriptor={"checkpoint_paths": ["checkpoint.npz"]}, path=refuse))
++    assert round_runner._parent_checkpoint_path(bad) is None
+diff --git a/zhixun_harness/round_runner.py b/zhixun_harness/round_runner.py
+index 8ae01ac..5ac4eea 100644
+--- a/zhixun_harness/round_runner.py
++++ b/zhixun_harness/round_runner.py
+@@ -19,7 +19,7 @@ from .codec import bind_stage, normalize_stage
+ from .config import HarnessConfig
+ from .contracts import ActiveModel, StageRecord, canonical_json, now_utc
+ from .hashing import sha256_bytes
+-from .round_state import RoundContext, RoundState, resolve_rollback
++from .round_state import RoundContext, RoundState, reference_metrics, resolve_rollback, track_rows
+ from .errors import StageDataError
+ from .fakes import FakeEvaluator, FakePipeline, FakePredictor, RoundModelGateway
+ from .sources import WorkspaceV2Source
+@@ -63,6 +63,16 @@ def _save_state(rnd, state: RoundState, payload: dict, entry: dict | None = None
+     return rnd.save_state(state.root)
+ 
+ 
++def _parent_checkpoint_path(rnd) -> Path | None:
++    """Current model's checkpoint file, digest-checked by the SDK (local check, no RPC)."""
++    try:
++        name = list(rnd.parent.descriptor.get("checkpoint_paths") or [])[0]
++        return Path(rnd.parent.path(name))
++    except Exception as exc:  # missing mount / undeclared file: members see None
++        print(f"parent checkpoint not available: {exc}", file=sys.stderr)
++        return None
++
++
+ def _bind(component, context: RoundContext):
+     """Give a member component the round context if it asks for it."""
+     hook = getattr(component, "bind_round", None)
+@@ -117,6 +127,8 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+     state = RoundState.open(rnd, _work_dir())
+     budget = state.load_budget(config.budget)       # usage carried over from earlier rounds
+     budget.begin_stage()
++    # The platform hands over all data so far each round; mark which rows are new.
++    deltas = track_rows(state, {"train": bundle, "validation": eval_bundle})
+ 
+     gateway = RoundModelGateway(rnd)
+     pipeline = pipeline or FakePipeline(gateway, config.gate)
+@@ -133,6 +145,10 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+         history=history_records,
+         artifacts=list(getattr(rnd, "artifacts", []) or []),
+         limits=dict(getattr(rnd, "limits", {}) or {}),
++        checkpoint_path=_parent_checkpoint_path(rnd),
++        reference=reference_metrics(previous_entries, str(rnd.parent.artifact_id)),
++        new_rows=deltas.get("train"),
++        new_validation_rows=deltas.get("validation"),
+     )
+     _bind(pipeline, context)
+     _bind(evaluator, context)
+@@ -142,6 +158,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+ 
+     candidate = None
+     evaluation = None
++    submitted = None
+     written_sha256 = None
+     selected_artifact_id = str(rnd.parent.artifact_id)
+     final_action = decision.action
+@@ -254,6 +271,8 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+             "prompt_version": str(rnd.prompt_version),
+         },
+         data={"train": ev.bundle_summary(bundle), "validation": ev.bundle_summary(eval_bundle)},
++        new_rows={name: delta.to_dict() for name, delta in deltas.items()},
++        reference_metrics=dict(context.reference),
+         current_metrics=dict(current),
+         history_ids_read=[str(item.get("id")) for item in history_records],
+         diagnosis=diagnosis.to_dict(),
+@@ -267,6 +286,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+         evaluation=evaluation.to_dict() if evaluation else None,
+         record=record.to_dict(),
+         selected_artifact_id=selected_artifact_id,
++        platform_summary=(submitted or {}).get("summary"),   # platform's own validation measurement
+         model_call_ids=list(rnd.call_ids),
+         budget=budget.to_dict(),
+         rollback=None if rollback is None else {
+diff --git a/zhixun_harness/round_state.py b/zhixun_harness/round_state.py
+index 5eae394..ad23342 100644
+--- a/zhixun_harness/round_state.py
++++ b/zhixun_harness/round_state.py
+@@ -7,6 +7,7 @@ write its own sub-directory during the round, and saves the whole copy once at
+ the end.  Layout::
+ 
+     harness/budget.json        cumulative BudgetState.used (member 1)
++    harness/seen_rows.npz      keys of every sample seen so far, to mark new rows
+     members/<name>/            free space for one member, e.g. members/drift/
+     evidence/rounds.jsonl      hash-chained evidence (zhixun_harness.evidence)
+     round.json                 summary of the latest round
+@@ -25,11 +26,14 @@ from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Mapping, Sequence
+ 
++import numpy as np
++
+ from .budget import BudgetState
+ from .contracts import ActiveModel, StageBundle
+ from .errors import StageDataError
+ 
+ BUDGET_FILE = "harness/budget.json"
++SEEN_FILE = "harness/seen_rows.npz"
+ MEMBERS_DIR = "members"
+ # Recommended member directory names; any short slug is accepted.
+ MEMBER_NAMES = {"drift": "成员 2", "decision": "成员 3", "training": "成员 4", "evaluation": "成员 5"}
+@@ -78,6 +82,20 @@ class RoundState:
+         path.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                         encoding="utf-8")
+ 
++    # -- seen rows ---------------------------------------------------------------
++    def load_seen(self) -> dict[str, np.ndarray]:
++        path = self.root / SEEN_FILE
++        if not path.is_file():
++            return {}
++        with np.load(path, allow_pickle=False) as data:
++            return {key: data[key] for key in data.files}
++
++    def save_seen(self, seen: Mapping[str, np.ndarray]):
++        path = self.root / SEEN_FILE
++        path.parent.mkdir(parents=True, exist_ok=True)
++        with path.open("wb") as handle:
++            np.savez_compressed(handle, **{k: np.asarray(v, dtype=np.uint64) for k, v in seen.items()})
++
+     # -- limits ----------------------------------------------------------------
+     def check_limits(self, limits: Mapping | None = None):
+         """Fail with a readable message before the SDK rejects an oversized state."""
+@@ -100,6 +118,112 @@ class RoundState:
+                 + ", ".join(f"{name} ({n} files, {b} bytes)" for name, (n, b) in worst))
+ 
+ 
++# ---------------------------------------------------------------------------- new rows
++
++def _key64(data: bytes) -> int:
++    return int.from_bytes(hashlib.sha256(data).digest()[:8], "big")
++
++
++def id_keys(bundle: StageBundle) -> np.ndarray:
++    """64-bit key per sample id (same order as ``bundle.ids``)."""
++    return np.fromiter((_key64(str(item).encode("utf-8")) for item in bundle.ids),
++                       dtype=np.uint64, count=len(bundle.ids))
++
++
++def row_keys(bundle: StageBundle) -> np.ndarray:
++    """64-bit key per row content (features + target), for when ids are not stable."""
++    features = np.ascontiguousarray(np.asarray(bundle.features, dtype=np.float64))
++    features = features + 0.0                      # -0.0 -> 0.0 so equal rows hash equally
++    targets = None if bundle.targets is None else np.asarray(bundle.targets)
++    keys = np.empty(len(features), dtype=np.uint64)
++    for index, row in enumerate(features):
++        tail = b"" if targets is None else repr(targets[index].item()).encode("ascii")
++        keys[index] = _key64(row.tobytes() + b"|" + tail)
++    return keys
++
++
++@dataclass(frozen=True)
++class RowDelta:
++    """Which rows of a bundle are new since earlier rounds.
++
++    ``new_mask[i]`` is True when ``bundle.ids[i]`` / row ``i`` was not seen in any
++    earlier round.  ``method`` is ``"first_round"`` (nothing seen before: all rows
++    new), ``"id"`` (matched by sample id) or ``"content"`` (ids changed between
++    rounds, matched by features + target instead).
++    """
++
++    new_mask: np.ndarray
++    method: str
++    previously_seen: int
++
++    @property
++    def total(self) -> int:
++        return int(self.new_mask.size)
++
++    @property
++    def new_count(self) -> int:
++        return int(self.new_mask.sum())
++
++    def to_dict(self) -> dict:
++        return {"total": self.total, "new": self.new_count, "old": self.total - self.new_count,
++                "method": self.method, "previously_seen": self.previously_seen}
++
++
++def compute_delta(ids: np.ndarray, rows: np.ndarray, seen_ids: np.ndarray | None,
++                  seen_rows: np.ndarray | None) -> RowDelta:
++    if seen_ids is None or len(seen_ids) == 0:
++        return RowDelta(np.ones(len(ids), dtype=bool), "first_round", 0)
++    old_by_id = np.isin(ids, seen_ids)
++    old_by_row = np.isin(rows, seen_rows) if seen_rows is not None else np.zeros(len(rows), bool)
++    # Prefer ids; fall back to content only when ids clearly changed between rounds.
++    if old_by_id.sum() == 0 and old_by_row.sum() > 0:
++        return RowDelta(~old_by_row, "content", int(len(seen_ids)))
++    return RowDelta(~old_by_id, "id", int(len(seen_ids)))
++
++
++def track_rows(state: "RoundState", bundles: Mapping[str, StageBundle | None]) -> dict[str, RowDelta]:
++    """Mark new rows for each named bundle and remember all keys in the state copy."""
++    seen = state.load_seen()
++    deltas, updated = {}, dict(seen)
++    for name, bundle in bundles.items():
++        if bundle is None:
++            continue
++        ids, rows = id_keys(bundle), row_keys(bundle)
++        deltas[name] = compute_delta(ids, rows, seen.get(name + "_id"), seen.get(name + "_row"))
++        updated[name + "_id"] = np.union1d(seen.get(name + "_id", np.empty(0, np.uint64)), ids)
++        updated[name + "_row"] = np.union1d(seen.get(name + "_row", np.empty(0, np.uint64)), rows)
++    state.save_seen(updated)
++    return deltas
++
++
++# ---------------------------------------------------------------------------- reference metrics
++
++def reference_metrics(ledger: Sequence[Mapping], parent_artifact_id: str) -> dict:
++    """What the current model scored before this round, from our evidence ledger.
++
++    ``at_activation``: metrics measured when this model was selected (the
++    platform's public-validation summary if present, else member 5's
++    ``candidate_metrics``); ``last_round``: this model's ``current_metrics`` in
++    the latest round it was already active.  Either may be ``None`` (e.g. the
++    initial checkpoint has no activation record).
++    """
++    at_activation, activated_round, last_round, last_round_index = None, None, None, None
++    for entry in reversed(list(ledger)):
++        platform = entry.get("platform") or {}
++        if last_round is None and platform.get("parent_artifact_id") == parent_artifact_id:
++            last_round, last_round_index = entry.get("current_metrics"), entry.get("round_index")
++        if at_activation is None and entry.get("selected_artifact_id") == parent_artifact_id \
++                and (entry.get("record") or {}).get("final_action") == "promote":
++            summary = (entry.get("platform_summary") or {}).get("metrics")
++            evaluation = entry.get("evaluation") or {}
++            at_activation = summary or evaluation.get("candidate_metrics")
++            activated_round = entry.get("round_index")
++        if at_activation is not None and last_round is not None:
++            break
++    return {"at_activation": at_activation, "activated_in_round": activated_round,
++            "last_round": last_round, "last_round_index": last_round_index}
++
++
+ @dataclass(frozen=True)
+ class RoundContext:
+     """Everything a member may need beyond the Pipeline arguments.
+@@ -117,6 +241,10 @@ class RoundContext:
+     history: Sequence[Mapping]
+     artifacts: Sequence[Mapping]           # earlier artifacts of this dataset (platform receipts)
+     limits: Mapping = field(default_factory=dict)
++    checkpoint_path: Path | None = None    # current model's checkpoint, digest-checked by the SDK
++    reference: Mapping = field(default_factory=dict)   # see reference_metrics()
++    new_rows: RowDelta | None = None       # aligned with the training bundle's ids
++    new_validation_rows: RowDelta | None = None
+ 
+     def member_dir(self, name: str) -> Path:
+         return self.state.member_dir(name)
+diff --git "a/\345\267\262\345\256\214\346\210\220.md" "b/\345\267\262\345\256\214\346\210\220.md"
+index 0c11b3f..144e8c7 100644
+--- "a/\345\267\262\345\256\214\346\210\220.md"
++++ "b/\345\267\262\345\256\214\346\210\220.md"
+@@ -16,6 +16,7 @@
+ - 2026-11-19：SDK 升级到 1.0.4（分块上传）。测试宿主补上 `chunked-v1` 上传帧，`python -m pytest -q` 全部通过
+ - 2026-11-19：正式路径保存证据。`/state/evidence/rounds.jsonl` 哈希链记录每轮数据哈希、诊断、决策、候选、评测和 StageRecord；候选附 `provenance.json`；`python -m pytest -q`：**47 passed**
+ - 2026-11-19：正式路径补全「处理下一批」：回滚真正选回早期产物；预算跨轮累计并记入 CPU/Token；各成员有 `members/<name>/` 跨轮目录（`bind_round` 上下文）；`python -m pytest -q`：**56 passed**
++- 2026-11-19：成员 2 的输入补齐：`context.new_rows` 标记新来的行（id / 内容两种比对），`context.checkpoint_path` 当前模型检查点，`context.reference` 参考成绩；证据账本记入平台验证摘要和新行统计；`python -m pytest -q`：**61 passed**
+ 
+ - `python -m pytest -q`：**41 passed**
+ - 本地两阶段闭环：`stage-01 → stage-02`，生成 `active-model.json`、`bundle.json`、`diagnosis.json`、`decision.json`、`evaluation.json`、`record.json`、`events.jsonl`
+-- 
+2.43.0
+

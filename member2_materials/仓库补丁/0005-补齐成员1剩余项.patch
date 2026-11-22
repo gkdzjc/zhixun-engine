@@ -1,0 +1,2710 @@
+From 7d338d3382d00f330b78d61a798be3aed7259966 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 19 Nov 2026 02:08:52 -0500
+Subject: [PATCH 5/5] =?UTF-8?q?fix:=20=E8=A1=A5=E9=BD=90=E6=88=90=E5=91=98?=
+ =?UTF-8?q?=201=20=E5=89=A9=E4=BD=99=E9=A1=B9=EF=BC=88=E7=89=B9=E5=BE=81?=
+ =?UTF-8?q?=E5=88=97=E9=A1=BA=E5=BA=8F=E3=80=81=E5=A4=B1=E8=B4=A5=E5=85=9C?=
+ =?UTF-8?q?=E5=BA=95=E3=80=81=E9=95=9C=E5=83=8F=E4=B8=8E=E7=BB=84=E8=A3=85?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 修复：特征列顺序与官方检查点一致。原先把路径当字符串排序，features[10] 排在 features[2]
+  前面，A/C 任务 99.2% 的特征值落在错误的列上，成员 4 续训会完全错位；本地阶段数据同步重建
+- 正式路径失败兜底：成员步骤抛出非协议异常时保留当前模型、补齐必需的模型调用、写证据并正常 finish
+- 官方基线代码 vendor/baselines 进镜像（/app/baselines），NumPy 固定 1.26.4；
+  OfficialPredictor 替换假预测（分数唯一最大、回归非负）；占位候选改为可加载的真实检查点
+- configs/harness.json 组装各成员实现（pipeline 按角色登记 module:Class，predictor 选预测实现）；
+  正式路径读配置，本地编排器也按配置组装并提供同样的 bind_round 上下文
+- 墙钟时间：context.deadline / time_left()，剩余时间不足时跳过训练
+- SIGTERM：镜像启动时通过 .pth 安装处理器（容器中 PID 1 默认忽略 SIGTERM）
+- 镜像验收：tests/test_image.py + scripts/check_image.sh（断网/只读/非 root 下 describe、predict、
+  完整一轮，大小与 SIGTERM，docker save）；实测镜像 276 MiB，6 项全部通过
+- scripts/build_stages_a_uci.py：由 UCI 原始 10 批生成本地漂移流
+- .gitignore 忽略 Zone.Identifier；文档更新
+
+python -m pytest -q：85 passed, 6 skipped（镜像验收需 ZH_IMAGE，单独 6 passed）
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019vExMgUb3WDz2wLKwd9mdk
+---
+ .dockerignore                                 |   2 +
+ .gitignore                                    |   7 +
+ Dockerfile                                    |  17 +-
+ README.md                                     |  11 +
+ configs/harness.json                          |   1 +
+ contest_submission.py                         |   5 +-
+ docs/interface-contract.md                    |  38 +-
+ scripts/build_stages_a.py                     |   3 +
+ scripts/build_stages_a_uci.py                 | 118 ++++++
+ scripts/check_image.sh                        |  30 ++
+ tests/assembly_parts.py                       |  27 ++
+ tests/failure_submission.py                   |  35 ++
+ .../fixtures/stages_a/stage-01/features.jsonl |  12 +-
+ .../fixtures/stages_a/stage-02/features.jsonl |  12 +-
+ tests/test_assembly.py                        |  58 +++
+ tests/test_build_stages_a_uci.py              |  66 +++
+ tests/test_feature_order.py                   |  52 +++
+ tests/test_image.py                           | 103 +++++
+ tests/test_official_predictor.py              |  58 +++
+ tests/test_round_protocol.py                  |  58 +++
+ tests/test_vendor_baselines.py                |  21 +
+ vendor/README.md                              |  23 +
+ vendor/baselines/__init__.py                  |   1 +
+ vendor/baselines/configs/A.json               |  10 +
+ vendor/baselines/configs/B.json               |  11 +
+ vendor/baselines/configs/C.json               |  10 +
+ vendor/baselines/data.py                      |  95 +++++
+ vendor/baselines/model.py                     | 200 +++++++++
+ vendor/baselines/predict.py                   |  42 ++
+ vendor/baselines/requirements.txt             |   1 +
+ vendor/baselines/train.py                     | 166 ++++++++
+ zhixun_harness/assembly.py                    | 120 ++++++
+ zhixun_harness/codec.py                       |  29 +-
+ zhixun_harness/config.py                      |  24 +-
+ zhixun_harness/fakes.py                       |  12 +-
+ zhixun_harness/official.py                    |  83 ++++
+ zhixun_harness/orchestrator.py                |  35 +-
+ zhixun_harness/round_runner.py                | 398 ++++++++++++------
+ zhixun_harness/round_state.py                 |  10 +
+ zhixun_harness/sigterm.py                     |  31 ++
+ zhixun_harness/sources.py                     |   5 +-
+ "\345\267\262\345\256\214\346\210\220.md"     |   4 +-
+ 42 files changed, 1873 insertions(+), 171 deletions(-)
+ create mode 100644 scripts/build_stages_a_uci.py
+ create mode 100755 scripts/check_image.sh
+ create mode 100644 tests/assembly_parts.py
+ create mode 100644 tests/failure_submission.py
+ create mode 100644 tests/test_assembly.py
+ create mode 100644 tests/test_build_stages_a_uci.py
+ create mode 100644 tests/test_feature_order.py
+ create mode 100644 tests/test_image.py
+ create mode 100644 tests/test_official_predictor.py
+ create mode 100644 tests/test_vendor_baselines.py
+ create mode 100644 vendor/README.md
+ create mode 100644 vendor/baselines/__init__.py
+ create mode 100644 vendor/baselines/configs/A.json
+ create mode 100644 vendor/baselines/configs/B.json
+ create mode 100644 vendor/baselines/configs/C.json
+ create mode 100644 vendor/baselines/data.py
+ create mode 100644 vendor/baselines/model.py
+ create mode 100644 vendor/baselines/predict.py
+ create mode 100644 vendor/baselines/requirements.txt
+ create mode 100644 vendor/baselines/train.py
+ create mode 100644 zhixun_harness/assembly.py
+ create mode 100644 zhixun_harness/official.py
+ create mode 100644 zhixun_harness/sigterm.py
+
+diff --git a/.dockerignore b/.dockerignore
+index b821fc5..30148ed 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -8,3 +8,5 @@ artifacts
+ cpu-*-20261110-v1
+ tests/fixtures
+ *.log
++harness.tar
++vendor/baselines/__pycache__
+diff --git a/.gitignore b/.gitignore
+index fe56d7c..29261af 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -17,3 +17,10 @@ __pycache__/
+ .DS_Store
+ .vscode/
+ .idea/
++
++# Windows 下载标记（NTFS 备用数据流），在 Windows 上无法检出
++*:Zone.Identifier
++*Zone.Identifier
++# 本地生成的阶段数据和镜像导出
++data/
++harness.tar
+diff --git a/Dockerfile b/Dockerfile
+index 77867d1..80d1924 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,6 +1,8 @@
+ # Harness image for contest.harness.workspace.v2.
+ # Build from the repository root:
+ #   docker build -t zhixun-harness:0.1.0 .
++# Check it before uploading (size, offline, read-only, non-root, SIGTERM, docker save):
++#   bash scripts/check_image.sh zhixun-harness:0.1.0
+ FROM python:3.12-slim-bookworm
+ 
+ ENV PYTHONDONTWRITEBYTECODE=1 \
+@@ -8,15 +10,28 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
+ 
+ WORKDIR /opt/zhixun
+ 
++# Same NumPy as the official baselines (vendor/baselines/requirements.txt: numpy==1.26.4),
++# installed first so the pip installs below keep it.
++COPY vendor/baselines/requirements.txt /tmp/baselines-requirements.txt
++RUN pip install --no-cache-dir -r /tmp/baselines-requirements.txt
++
+ COPY contest-harness-sdk-1.0.4.tar.gz /tmp/contest-harness-sdk-1.0.4.tar.gz
+ RUN pip install --no-cache-dir /tmp/contest-harness-sdk-1.0.4.tar.gz
+ 
+ COPY pyproject.toml /opt/zhixun/pyproject.toml
+ COPY zhixun_harness /opt/zhixun/zhixun_harness
+-RUN pip install --no-cache-dir .
++RUN pip install --no-cache-dir . \
++ && python3 -c "import site, pathlib; pathlib.Path(site.getsitepackages()[0], 'zhixun_sigterm.pth').write_text('import zhixun_harness.sigterm\\n')"
++# ^ PID 1 ignores SIGTERM without a handler, and the SDK imports our module only after the
++#   start frame; the .pth hook installs the handler as soon as Python starts.
+ 
+ COPY app/harness.py /app/harness.py
+ COPY contest_submission.py /app/contest_submission.py
++# Official baseline code (model / data / predict / train): members 4 and 5 and the
++# official predictor import it as ``baselines`` from /app.
++COPY vendor/baselines /app/baselines
++# Which member implementation fills which role (see zhixun_harness/assembly.py).
++COPY configs/harness.json /app/configs/harness.json
+ 
+ RUN mkdir -p /workspace && chown 65534:65534 /workspace
+ 
+diff --git a/README.md b/README.md
+index 1931d98..2771871 100644
+--- a/README.md
++++ b/README.md
+@@ -871,6 +871,17 @@ python -m zhixun_harness.orchestrator \
+ - 回滚会真正选回早期产物：按决定里的 `target_checkpoint_sha256`，或从证据账本找当前模型的上一个版本；
+   没有可回滚的目标时保留当前模型并说明原因。详见 `docs/interface-contract.md` 第七节。
+ 
++### 成员实现的组装、预测与镜像
++
++- `configs/harness.json` 的 `pipeline` 登记各成员的类（`"module:Class"`），`predictor` 选预测实现，
++  默认 `official`（官方 MLP，见 `zhixun_harness/official.py`）。正式路径和本地编排器都按它组装。
++- `vendor/baselines/` 是官方基线代码，镜像里复制到 `/app/baselines`；NumPy 固定为官方的 1.26.4。
++- 正式路径对成员异常兜底（保留当前模型并正常收尾），训练前检查剩余墙钟时间。
++- `bash scripts/check_image.sh`：构建镜像，在断网、只读、非 root 下跑 describe / predict / 完整一轮，
++  检查大小与 SIGTERM，最后 `docker save -o harness.tar` 导出待上传的文件。
++- `python scripts/build_stages_a_uci.py --raw-dir <UCI Dataset 目录> --output data/stages/a_uci --cumulative`
++  生成 10 阶段本地漂移流（第 1、2 批与官方 train / validation 逐行一致）。
++
+ ### 官方协议入口
+ 
+ 本地验证 `describe` 与 `predict`：
+diff --git a/configs/harness.json b/configs/harness.json
+index b857e8b..330777a 100644
+--- a/configs/harness.json
++++ b/configs/harness.json
+@@ -1,6 +1,7 @@
+ {
+   "schema_version": "harness-config.v1",
+   "pipeline": "fakes",
++  "predictor": "official",
+   "gate": {
+     "metric_name": "macro_f1",
+     "direction": "maximize",
+diff --git a/contest_submission.py b/contest_submission.py
+index c8a9ed3..ae83a85 100644
+--- a/contest_submission.py
++++ b/contest_submission.py
+@@ -1,9 +1,10 @@
+ """Official workspace.v2 submission module.
+ 
+-Members 2-5 replace the fake pipeline/predictor behind these two functions;
+-member 1 owns the protocol adapter and orchestration.
++Members 2-5 plug their classes in through ``configs/harness.json`` (see
++``zhixun_harness/assembly.py``); member 1 owns the protocol adapter and orchestration.
+ """
+ 
++from zhixun_harness import sigterm  # noqa: F401  (SIGTERM -> prompt exit; also installed at startup)
+ from zhixun_harness.round_runner import predict, run_round, train
+ 
+ TASKS = ("classification", "regression")
+diff --git a/docs/interface-contract.md b/docs/interface-contract.md
+index dfb9b5d..3718980 100644
+--- a/docs/interface-contract.md
++++ b/docs/interface-contract.md
+@@ -79,14 +79,27 @@ class ModelGateway(Protocol):
+ 
+ ## 五、如何接入
+ 
+-1. 在 `pipeline.py` 的协议下实现自己的类，不要改编排器。
+-2. 在 `round_runner.run_round(..., pipeline=, evaluator=)` 或本地
+-   `orchestrator.main` 中注入。
+-3. 分类模型在 `Predictor` 中返回 `[{"label": ..., "score": ...}]`；回归返回
++1. 在自己的模块里写一个类，实现自己负责的方法（见第三节），**构造函数不带参数**。
++   不要改编排器。
++2. 在 `configs/harness.json` 的 `pipeline` 里登记，例如成员 2：
++
++   ```json
++   "pipeline": {"diagnose": "member2.drift:DriftDiagnoser"}
++   ```
++
++   可登记的角色：`diagnose`、`decide`、`train_candidate`、`evaluate_and_commit`、`evaluator`。
++   没登记的角色继续用占位实现；同一个类登记多个角色时只创建一个实例。预测入口用 `predictor`：
++   `"official"`（默认，官方 MLP）、`"fake"` 或 `"module:Class"`。正式运行读取
++   `$CONTEST_CONFIG`，否则读 `/app/configs/harness.json`；本地编排器用 `--config`。
++3. 运行时需要的东西（模型网关、门控规则、状态目录、当前模型、截止时间……）都从可选方法
++   `bind_round(context)` 拿，见第七节。本地编排器和正式路径都会调用它。
++4. 分类模型在 `Predictor` 中返回 `[{"label": ..., "score": ...}]`；回归返回
+    `{"value": ...}`。SDK 负责逐行读写和校验。
+-4. 任何算法错误抛 `TrainingError`、`EvaluationError`、`DecisionError`，不要
+-   吞掉；编排器会记录为 `FAILED_RECOVERABLE` 并保留旧模型。
+-5. 不要直接写 artifact 目录或 `/previous`；只能通过 `Round` / `ArtifactStore`。
++5. 算法出错直接抛异常，不要吞掉。正式路径会记为 `failed`、保留当前模型、补齐本轮必需的
++   模型调用并正常 `finish`；SDK 的协议错误（`HarnessError`，如 `RPC_OUTCOME_UNKNOWN`）不会被兜底。
++6. 不要直接写 artifact 目录或 `/previous`；只能通过 `Round` / `ArtifactStore`。
++7. 官方模型代码用 `zhixun_harness.official.import_baselines()` 取得（镜像里在 `/app/baselines`，
++   仓库里在 `vendor/baselines`）。`bundle.features` 的列顺序与官方检查点 `meta["paths"]` 一致。
+ 
+ ## 六、官方轮次映射
+ 
+@@ -126,6 +139,9 @@ def bind_round(self, context: RoundContext) -> None: ...
+ | `history` | `rnd.history()` 的记录 |
+ | `artifacts` | 平台本轮提供的本数据集早期产物回执 |
+ | `limits` | `rnd.limits` |
++| `gateway` | 调平台模型的 `ModelGateway`（成员 3） |
++| `gate` | 配置里的门控规则（成员 5） |
++| `deadline` / `time_left()` | 本轮墙钟截止时间与剩余秒数；平台没给 `wall_seconds` 时为 `None` |
+ | `checkpoint_path` | 当前模型检查点文件，已由 SDK 核对摘要；拿不到时为 `None` |
+ | `reference` | 当前模型此前的成绩，见下文「参考成绩」 |
+ | `new_rows` / `new_validation_rows` | 训练集 / 验证集哪些行是新来的，见下文「新数据标记」 |
+@@ -188,3 +204,11 @@ def bind_round(self, context: RoundContext) -> None: ...
+ 
+ 目标必须出现在平台本轮的 `artifacts` 里，且回执校验通过，然后通过 `rnd.finish(selected_artifact_id=…)`
+ 选回。找不到可回滚的目标时保留父模型（`final_action = "keep"`），原因写进证据和 `reason`。
++
++### 时间与失败
++
++- 训练前若 `time_left()` 小于保留时间（30 秒或 `wall_seconds` 的 15%，取大者），跳过训练、
++  保留当前模型（证据里 `skipped.reason = "time"`）。成员 4 训练时也应查看 `time_left()`。
++- 任何成员步骤抛出的非协议异常都会被兜底：保留当前模型，`final_action = "failed"`，证据里的
++  `failure` 记录出错步骤、异常类型和信息。
++- 收到 SIGTERM 立即退出（镜像启动时就装好处理器）；SDK 1.0.4 不允许中断后继续调用平台。
+diff --git a/scripts/build_stages_a.py b/scripts/build_stages_a.py
+index 134de94..dcfa63d 100644
+--- a/scripts/build_stages_a.py
++++ b/scripts/build_stages_a.py
+@@ -47,6 +47,9 @@ def flatten(inputs: dict) -> dict[str, float]:
+ def rename_features(flat: dict[str, float]) -> tuple[list[str], dict[str, float]]:
+     keys = sorted(flat)
+     if keys and all(key.startswith("features[") for key in keys):
++        # numeric index order, as the official checkpoint expects (a plain string sort
++        # would put features[10] before features[2])
++        keys = sorted(keys, key=lambda key: int(key[len("features["):-1]))
+         ordered = [flat[key] for key in keys]
+         renamed = {f"f{index:03d}": value for index, value in enumerate(ordered)}
+         return sorted(renamed), renamed
+diff --git a/scripts/build_stages_a_uci.py b/scripts/build_stages_a_uci.py
+new file mode 100644
+index 0000000..05a5e1c
+--- /dev/null
++++ b/scripts/build_stages_a_uci.py
+@@ -0,0 +1,118 @@
++"""Build a 10-stage local drift stream for task A from the raw UCI gas-sensor batches.
++
++The official package only has two splits (UCI batch 1 = train, batch 2 = validation),
++which is not enough to exercise drift detection, rollback or recovery locally.  The raw
++UCI "Gas Sensor Array Drift" data has ten batches over 36 months; this script turns
++them into stage directories in the same format as ``build_stages_a.py``.
++
++Usage:
++    python scripts/build_stages_a_uci.py --raw-dir <.../gas+sensor+array+drift+dataset/Dataset> \\
++        --output data/stages/a_uci [--cumulative] [--limit-per-batch N]
++
++``--cumulative`` makes stage k hold batches 1..k, like the platform, which re-sends all
++data so far each round; without it stage k holds batch k only.
++
++Row ids and features follow the official package exactly (verified: batch 1 equals the
++official train.jsonl and batch 2 the official validation.jsonl, row for row).
++"""
++
++from __future__ import annotations
++
++import argparse
++import importlib.util
++import json
++from pathlib import Path
++
++CLASSES = ["Ethanol", "Ethylene", "Ammonia", "Acetaldehyde", "Acetone", "Toluene"]
++BATCHES = range(1, 11)
++
++
++def _builder():
++    spec = importlib.util.spec_from_file_location("build_stages_a", Path(__file__).with_name("build_stages_a.py"))
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++def read_batch(path: Path, batch: int, limit: int | None = None) -> list[dict]:
++    """Parse one UCI ``batchN.dat`` (libsvm style: ``label;concentration idx:value ...``)."""
++    rows = []
++    for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
++        if not line.strip():
++            continue
++        parts = line.split()
++        label = int(parts[0].split(";")[0])
++        values = {}
++        for item in parts[1:]:
++            key, value = item.split(":")
++            values[int(key)] = float(value)
++        if sorted(values) != list(range(1, 129)):
++            raise SystemExit(f"{path.name} line {index}: expected features 1..128")
++        rows.append({
++            "id": f"gas_b{batch:02d}_{index:06d}",
++            "inputs": {"features": [values[k] for k in range(1, 129)]},
++            "answer": CLASSES[label - 1],
++            "meta": {"source_batch": batch, "source_index": index},
++        })
++        if limit is not None and len(rows) >= limit:
++            break
++    return rows
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
++    parser.add_argument("--raw-dir", required=True, help="folder with batch1.dat .. batch10.dat")
++    parser.add_argument("--output", default="data/stages/a_uci")
++    parser.add_argument("--cumulative", action="store_true", help="stage k = batches 1..k")
++    parser.add_argument("--limit-per-batch", type=int)
++    args = parser.parse_args(argv)
++
++    builder = _builder()
++    raw, output = Path(args.raw_dir), Path(args.output)
++    batches = []
++    for batch in BATCHES:
++        path = raw / f"batch{batch}.dat"
++        if not path.is_file():
++            if batch <= 2:
++                raise SystemExit(f"missing {path}")
++            break
++        batches.append(read_batch(path, batch, args.limit_per_batch))
++    output.mkdir(parents=True, exist_ok=True)
++    manifest = {"schema_version": "stage-manifest.v1", "task_id": "A", "stages": []}
++    profile = None
++    for number in range(1, len(batches) + 1):
++        rows = [row for part in batches[:number] for row in part] if args.cumulative else batches[number - 1]
++        features, labels, paths = builder.build_stage(rows, "source_batch")
++        stage_id = f"stage-{number:02d}"
++        stage_dir = output / stage_id
++        stage_dir.mkdir(parents=True, exist_ok=True)
++        builder.dump_jsonl(stage_dir / "features.jsonl", features)
++        builder.dump_jsonl(stage_dir / "labels.jsonl", labels)
++        if profile is None:
++            profile = {
++                "schema_version": "stage-profile.v1",
++                "task_id": "A",
++                "task_type": "classification",
++                "feature_schema_id": f"uci-gas-drift.features{len(paths)}.v1",
++                "feature_count": len(paths),
++                "feature_paths": paths,
++                "classes": CLASSES,
++                "group_field": "group",
++                "label_status": "available",
++                "feature_uri": "features.jsonl",
++                "label_uri": "labels.jsonl",
++                "forbidden_input_fields": ["id", "source_batch", "source_index"],
++                "group_split": "allow_overlap",
++                "limits": {"max_rows": 200000},
++            }
++        (stage_dir / "profile.json").write_text(
++            json.dumps(profile, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
++        manifest["stages"].append({"stage_id": stage_id, "dir": stage_id})
++        print(f"{stage_id}: {len(features)} rows (batches {'1-' if args.cumulative else ''}{number})")
++    (output / "manifest.json").write_text(
++        json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
++    print(f"wrote {output}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/check_image.sh b/scripts/check_image.sh
+new file mode 100755
+index 0000000..644389a
+--- /dev/null
++++ b/scripts/check_image.sh
+@@ -0,0 +1,30 @@
++#!/usr/bin/env bash
++# Build the harness image, run the Linux acceptance checks against it, and export it for upload.
++#
++#   bash scripts/check_image.sh [tag]          (default tag: zhixun-harness:0.1.0)
++#
++# Checks (tests/test_image.py): size < 2 GiB; describe / predict / a full train round with
++# --network none --read-only --user 65534:65534; official baselines + NumPy 1.26.4 present;
++# SIGTERM stops the container within 5 s.  Then: docker save -o harness.tar <tag>.
++# Needs Docker and the cpu-a-guide-20261110-v1 package in the repository root.
++set -euo pipefail
++TAG="${1:-zhixun-harness:0.1.0}"
++cd "$(dirname "$0")/.."
++
++echo "== build $TAG"
++docker build -t "$TAG" .
++
++echo "== acceptance checks"
++ZH_IMAGE="$TAG" python3 -m pytest -q tests/test_image.py
++
++echo "== export (upload this file to the platform)"
++docker save -o harness.tar "$TAG"
++python3 - <<'PY'
++import hashlib, json, tarfile, pathlib
++path = pathlib.Path("harness.tar")
++with tarfile.open(path) as tar:
++    names = tar.getnames()
++assert "manifest.json" in names, "not a docker save archive"
++digest = hashlib.sha256(path.read_bytes()).hexdigest()
++print(f"harness.tar  {path.stat().st_size / 1024 ** 2:.1f} MiB  sha256:{digest}")
++PY
+diff --git a/tests/assembly_parts.py b/tests/assembly_parts.py
+new file mode 100644
+index 0000000..456bb5b
+--- /dev/null
++++ b/tests/assembly_parts.py
+@@ -0,0 +1,27 @@
++"""Stand-in member classes for tests/test_assembly.py."""
++
++from zhixun_harness.fakes import FakeEvaluator, FakePipeline
++
++
++class Drift:
++    bound = 0
++
++    def bind_round(self, context):
++        type(self).bound += 1
++        self.context = context
++
++    def diagnose(self, bundle, current_eval, budget):
++        return ("drift", bundle)
++
++
++class Member5(FakeEvaluator):
++    def evaluate(self, model, bundle):
++        return {"macro_f1": 0.99}
++
++    def evaluate_and_commit(self, bundle, candidate, active, gate, eval_bundle=None):
++        return ("member5", gate)
++
++
++class NeedsArgs:
++    def __init__(self, required):
++        pass
+diff --git a/tests/failure_submission.py b/tests/failure_submission.py
+new file mode 100644
+index 0000000..3676136
+--- /dev/null
++++ b/tests/failure_submission.py
+@@ -0,0 +1,35 @@
++"""Test-only submission: a member step raises, chosen by $ZH_FAIL_AT."""
++
++import os
++
++from zhixun_harness.fakes import FakeEvaluator, FakePipeline, RoundModelGateway
++from zhixun_harness.round_runner import predict, run_round  # noqa: F401
++
++
++class Boom(RuntimeError):
++    pass
++
++
++def _maybe_fail(step):
++    if os.environ.get("ZH_FAIL_AT") == step:
++        raise Boom(f"member code failed in {step}")
++
++
++class FailingEvaluator(FakeEvaluator):
++    def evaluate(self, model, bundle):
++        _maybe_fail("evaluate_current")
++        return super().evaluate(model, bundle)
++
++
++class FailingPipeline(FakePipeline):
++    def diagnose(self, bundle, current_eval, budget):
++        _maybe_fail("diagnose")
++        return super().diagnose(bundle, current_eval, budget)
++
++    def train_candidate(self, bundle, decision, active, budget):
++        _maybe_fail("train_candidate")
++        return super().train_candidate(bundle, decision, active, budget)
++
++
++def train(rnd):
++    return run_round(rnd, pipeline=FailingPipeline(RoundModelGateway(rnd)), evaluator=FailingEvaluator())
+diff --git a/tests/fixtures/stages_a/stage-01/features.jsonl b/tests/fixtures/stages_a/stage-01/features.jsonl
+index 7e7b68a..6e8084d 100644
+--- a/tests/fixtures/stages_a/stage-01/features.jsonl
++++ b/tests/fixtures/stages_a/stage-01/features.jsonl
+@@ -1,6 +1,6 @@
+-{"id": "gas_b01_000001", "inputs": {"f000": 15596.1621, "f001": 1.358106, "f002": -0.187465, "f003": -0.416382, "f004": -1.058061, "f005": 1059.7562, "f006": 1.896047, "f007": 0.198946, "f008": 0.334017, "f009": 0.815048, "f010": -0.204467, "f011": 2.269085, "f012": -0.345119, "f013": -0.969336, "f014": 3357.1124, "f015": 3.860647, "f016": 0.580818, "f017": 0.80683, "f018": 1.729739, "f019": -0.619214, "f020": -1.071137, "f021": -3.037772, "f022": 2.713374, "f023": 3037.039, "f024": 3.972203, "f025": 0.527291, "f026": 0.728443, "f027": 1.445783, "f028": -0.545079, "f029": -0.902241, "f030": -2.654529, "f031": 6.915721, "f032": -2.488324, "f033": -3.082212, "f034": -5.056975, "f035": 2789.3831, "f036": 2.754759, "f037": 0.43044, "f038": 0.649457, "f039": 1.868245, "f040": 1.795029, "f041": -0.426662, "f042": -0.584313, "f043": -1.438976, "f044": 2581.5686, "f045": 2.680623, "f046": 0.399746, "f047": 0.605065, "f048": 1.786704, "f049": -0.400115, "f050": 2.371604, "f051": -0.550743, "f052": -1.728611, "f053": 685.3994, "f054": 1.682904, "f055": 0.122736, "f056": 0.223703, "f057": 0.584691, "f058": -0.138196, "f059": -0.236907, "f060": -0.781959, "f061": 2.803678, "f062": 797.7738, "f063": 1.742488, "f064": 0.152483, "f065": 0.218904, "f066": 0.841862, "f067": -0.164646, "f068": -0.31572, "f069": -0.791447, "f070": 3128.8489, "f071": 3.605537, "f072": 7.512213, "f073": 0.532422, "f074": 0.763062, "f075": 2.118983, "f076": -0.557197, "f077": -0.809953, "f078": -2.34413, "f079": 3136.8778, "f080": 3.555169, "f081": 0.535883, "f082": 0.761388, "f083": -2.739388, "f084": 1.499244, "f085": -0.57148, "f086": -0.944425, "f087": -2.658358, "f088": 13540.6738, "f089": 1.765738, "f090": 2.006883, "f091": 2.519022, "f092": 6.26143, "f093": -2.172101, "f094": -3.344671, "f095": -2.694967, "f096": -3.791499, "f097": 13831.7539, "f098": 1.746493, "f099": 2.057165, "f100": 2.391239, "f101": 5.695234, "f102": -2.350776, "f103": -2.888766, "f104": -8.129869, "f105": -4.847512, "f106": 3020.9191, "f107": 2.819354, "f108": 0.47452, "f109": 0.723993, "f110": 2.16013, "f111": -0.4679, "f112": -0.638167, "f113": -1.64365, "f114": 2185.9741, "f115": 2.949381, "f116": 15326.6914, "f117": 0.342575, "f118": 0.51509, "f119": 1.340477, "f120": -0.36103, "f121": -0.493482, "f122": -1.200617, "f123": 862.7479, "f124": 1.779291, "f125": 0.165138, "f126": 0.246473, "f127": 1.768526}}
+-{"id": "gas_b01_000002", "inputs": {"f000": 26402.0704, "f001": 0.948564, "f002": -0.289557, "f003": -0.501078, "f004": -1.191404, "f005": 1459.6356, "f006": 2.149242, "f007": 0.361007, "f008": 0.614619, "f009": 0.950204, "f010": -0.327339, "f011": 4.901063, "f012": -0.503861, "f013": -0.838039, "f014": 4685.7753, "f015": 4.277604, "f016": 1.080629, "f017": 1.818559, "f018": 2.237534, "f019": -1.004812, "f020": -1.530519, "f021": -1.994993, "f022": 5.971392, "f023": 4176.4453, "f024": 4.281373, "f025": 0.980205, "f026": 1.62805, "f027": 1.951172, "f028": -0.889333, "f029": -1.323505, "f030": -1.749225, "f031": 6.978131, "f032": -4.199424, "f033": -5.22109, "f034": -7.604863, "f035": 3882.9057, "f036": 3.155054, "f037": 0.802987, "f038": 1.172245, "f039": 2.532401, "f040": 1.570895, "f041": -0.697881, "f042": -0.944655, "f043": -1.334743, "f044": 3651.0427, "f045": 3.130669, "f046": 0.739278, "f047": 1.101765, "f048": 1.428631, "f049": -0.659641, "f050": 5.411209, "f051": -0.915543, "f052": -1.334217, "f053": 982.949, "f054": 1.933877, "f055": 0.233308, "f056": 0.378052, "f057": 0.717916, "f058": -0.225572, "f059": -0.354591, "f060": -0.748061, "f061": 6.509906, "f062": 1162.2378, "f063": 2.039431, "f064": 0.278337, "f065": 0.486908, "f066": 0.840494, "f067": -0.271369, "f068": -0.473164, "f069": -0.718214, "f070": 4332.1543, "f071": 3.990162, "f072": 7.658469, "f073": 1.002503, "f074": 1.586233, "f075": 1.926608, "f076": -0.913245, "f077": -1.335612, "f078": -1.773328, "f079": 4387.5284, "f080": 4.011519, "f081": 1.009769, "f082": 1.64783, "f083": -4.722217, "f084": 1.962858, "f085": -0.944028, "f086": -1.631468, "f087": -1.925095, "f088": 20553.5645, "f089": 2.10887, "f090": 4.266941, "f091": 5.185937, "f092": 6.398693, "f093": -3.636176, "f094": -5.817651, "f095": -4.497039, "f096": -7.464548, "f097": 22540.1933, "f098": 2.222146, "f099": 4.621283, "f100": 5.57362, "f101": 6.756039, "f102": -3.986434, "f103": -4.953663, "f104": -6.561748, "f105": -7.518333, "f106": 4240.3011, "f107": 3.262893, "f108": 0.887237, "f109": 1.297617, "f110": 1.630074, "f111": -0.768036, "f112": -1.244472, "f113": -1.419646, "f114": 3079.0621, "f115": 3.399659, "f116": 23855.7812, "f117": 0.649639, "f118": 0.948781, "f119": 1.36955, "f120": -0.598444, "f121": -0.820868, "f122": -1.081919, "f123": 1237.0131, "f124": 2.067927, "f125": 0.305793, "f126": 0.558008, "f127": 2.164706}}
+-{"id": "gas_b01_000003", "inputs": {"f000": 42103.582, "f001": 1.808291, "f002": -0.426742, "f003": -0.711579, "f004": -1.129027, "f005": 2040.1528, "f006": 2.572696, "f007": 0.509803, "f008": 0.93263, "f009": 1.248513, "f010": -0.475471, "f011": 7.386357, "f012": -0.730332, "f013": -1.126488, "f014": 6630.1836, "f015": 5.369827, "f016": 1.567405, "f017": 2.790448, "f018": 3.279244, "f019": -1.518135, "f020": -2.384784, "f021": -2.867291, "f022": 9.511703, "f023": 5914.6685, "f024": 5.396827, "f025": 1.403973, "f026": 2.476956, "f027": 3.039841, "f028": -1.334558, "f029": -1.993659, "f030": -2.34837, "f031": 12.129657, "f032": -6.689464, "f033": -8.184333, "f034": -10.196169, "f035": 5476.3898, "f036": 3.929721, "f037": 1.132118, "f038": 1.717418, "f039": 3.454189, "f040": 2.050157, "f041": -1.052941, "f042": -1.43627, "f043": -1.956262, "f044": 5140.8302, "f045": 3.880357, "f046": 1.054304, "f047": 1.6496, "f048": 1.964727, "f049": -0.995282, "f050": 8.198175, "f051": -1.377502, "f052": -1.844021, "f053": 1409.2183, "f054": 2.316449, "f055": 0.335154, "f056": 0.572576, "f057": 0.93273, "f058": -0.337312, "f059": -0.532147, "f060": -1.011991, "f061": 10.508439, "f062": 1647.678, "f063": 2.443898, "f064": 0.405582, "f065": 0.725644, "f066": 1.006433, "f067": -0.403554, "f068": -0.676717, "f069": -1.008518, "f070": 6145.6659, "f071": 4.998625, "f072": 11.611003, "f073": 1.426344, "f074": 2.407405, "f075": 2.856787, "f076": -1.37707, "f077": -1.994748, "f078": -2.445191, "f079": 6197.3047, "f080": 4.99781, "f081": 1.473118, "f082": 2.545978, "f083": -7.668313, "f084": 3.331699, "f085": -1.420663, "f086": -2.18512, "f087": -2.625092, "f088": 32366.9336, "f089": 2.742087, "f090": 6.419288, "f091": 8.29021, "f092": 9.709606, "f093": -5.792984, "f094": -9.478675, "f095": -7.171543, "f096": -9.797253, "f097": 35597.002, "f098": 2.916899, "f099": 6.969954, "f100": 8.951225, "f101": 10.413684, "f102": -6.441517, "f103": -7.914062, "f104": -9.973361, "f105": -12.230939, "f106": 5968.8666, "f107": 4.056138, "f108": 1.262938, "f109": 1.935885, "f110": 2.346947, "f111": -1.159097, "f112": -1.791556, "f113": -2.233596, "f114": 4409.1721, "f115": 4.286887, "f116": 37562.3008, "f117": 0.917809, "f118": 1.390353, "f119": 1.810937, "f120": -0.909467, "f121": -1.254904, "f122": -1.732933, "f123": 1735.0383, "f124": 2.466508, "f125": 0.450574, "f126": 0.841068, "f127": 2.840403}}
+-{"id": "gas_b01_000004", "inputs": {"f000": 42825.9883, "f001": 1.828968, "f002": -0.463871, "f003": -0.785627, "f004": -1.249903, "f005": 2144.8436, "f006": 2.660842, "f007": 0.714324, "f008": 1.322181, "f009": 1.883925, "f010": -0.513716, "f011": 10.840889, "f012": -0.777995, "f013": -1.134804, "f014": 6933.2844, "f015": 5.50727, "f016": 2.215701, "f017": 4.04255, "f018": 4.67511, "f019": -1.644751, "f020": -2.607199, "f021": -3.058086, "f022": 14.566782, "f023": 6147.4744, "f024": 5.501071, "f025": 1.981933, "f026": 3.569823, "f027": 4.049197, "f028": -1.432205, "f029": -2.146158, "f030": -2.488957, "f031": 39.100492, "f032": -6.878915, "f033": -8.470092, "f034": -10.739835, "f035": 5670.7144, "f036": 3.994661, "f037": 1.587322, "f038": 2.963585, "f039": 3.451192, "f040": 2.889819, "f041": -1.116192, "f042": -1.504534, "f043": -2.15971, "f044": 5343.8337, "f045": 3.962529, "f046": 1.479765, "f047": 2.653653, "f048": 2.753598, "f049": -1.061584, "f050": 12.11394, "f051": -1.465905, "f052": -2.027846, "f053": 1499.3987, "f054": 2.415714, "f055": 0.47623, "f056": 0.834066, "f057": 1.316245, "f058": -0.373295, "f059": -0.562486, "f060": -1.005683, "f061": 16.266853, "f062": 1747.0367, "f063": 2.543528, "f064": 0.575862, "f065": 1.04536, "f066": 1.582893, "f067": -0.437584, "f068": -0.720969, "f069": -1.172276, "f070": 6361.2179, "f071": 5.11854, "f072": 39.910056, "f073": 2.016031, "f074": 3.5118, "f075": 3.989634, "f076": -1.468832, "f077": -2.164832, "f078": -2.952224, "f079": 6443.5758, "f080": 5.138118, "f081": 2.067199, "f082": 3.618647, "f083": -7.849409, "f084": 4.262233, "f085": -1.521618, "f086": -2.328864, "f087": -2.871851, "f088": 33300.6055, "f089": 2.765042, "f090": 9.397436, "f091": 13.022406, "f092": 29.111833, "f093": -5.99902, "f094": -9.689894, "f095": -7.466897, "f096": -9.590399, "f097": 36487.1211, "f098": 2.937415, "f099": 10.300845, "f100": 14.504802, "f101": 29.353683, "f102": -6.624663, "f103": -8.135443, "f104": -10.433171, "f105": -11.921704, "f106": 6187.1446, "f107": 4.127966, "f108": 1.772427, "f109": 3.242992, "f110": 3.232927, "f111": -1.233289, "f112": -1.676956, "f113": -2.11083, "f114": 4570.3443, "f115": 4.382205, "f116": 38379.0664, "f117": 1.298156, "f118": 2.334433, "f119": 2.427754, "f120": -0.96475, "f121": -1.315083, "f122": -1.575122, "f123": 1837.0551, "f124": 2.560248, "f125": 0.626115, "f126": 1.226975, "f127": 2.851173}}
+-{"id": "gas_b01_000005", "inputs": {"f000": 58151.1757, "f001": 1.666461, "f002": -0.611909, "f003": -1.018826, "f004": -1.770461, "f005": 2784.4952, "f006": 3.196657, "f007": 0.71681, "f008": 1.419936, "f009": 1.845668, "f010": -0.663462, "f011": 10.409176, "f012": -1.022919, "f013": -1.602759, "f014": 9179.2338, "f015": 7.214645, "f016": 2.23609, "f017": 4.367815, "f018": 4.946454, "f019": -2.249702, "f020": -3.594763, "f021": -4.18192, "f022": 14.379885, "f023": 8158.6449, "f024": 7.174334, "f025": 1.993808, "f026": 3.829303, "f027": 4.402448, "f028": -1.930107, "f029": -2.931265, "f030": -4.088756, "f031": 15.387529, "f032": -9.54357, "f033": -11.707853, "f034": -14.370753, "f035": 7483.3656, "f036": 5.074172, "f037": 1.5761, "f038": 2.55801, "f039": 4.194839, "f040": 3.389052, "f041": -1.515863, "f042": -2.059119, "f043": -2.494956, "f044": 6995.2396, "f045": 4.995555, "f046": 1.474554, "f047": 2.500523, "f048": 2.981684, "f049": -1.436586, "f050": 11.455096, "f051": -2.006992, "f052": -2.42473, "f053": 1976.1011, "f054": 2.893531, "f055": 0.480052, "f056": 0.871868, "f057": 1.301642, "f058": -0.487181, "f059": -0.753798, "f060": -1.628245, "f061": 15.715298, "f062": 2286.8792, "f063": 3.058936, "f064": 0.581186, "f065": 1.145093, "f066": 1.508896, "f067": -0.582666, "f068": -0.949063, "f069": -1.270385, "f070": 8474.3696, "f071": 6.673105, "f072": 17.654915, "f073": 2.025916, "f074": 3.650673, "f075": 4.291259, "f076": -1.985612, "f077": -2.99295, "f078": -3.44664, "f079": 8547.2146, "f080": 6.68909, "f081": 2.078846, "f082": 3.889228, "f083": -11.083364, "f084": 4.392452, "f085": -2.073675, "f086": -3.30519, "f087": -3.792976, "f088": 45212.6523, "f089": 3.38421, "f090": 9.083462, "f091": 12.5758, "f092": 13.600584, "f093": -8.326705, "f094": -13.580692, "f095": -10.152834, "f096": -12.30118, "f097": 49670.9785, "f098": 3.602189, "f099": 9.905257, "f100": 13.542131, "f101": 14.934498, "f102": -9.292178, "f103": -12.009161, "f104": -13.677505, "f105": -16.407848, "f106": 8128.6561, "f107": 5.244599, "f108": 1.762437, "f109": 2.896088, "f110": 3.339938, "f111": -1.674587, "f112": -2.412309, "f113": -2.787965, "f114": 6086.2545, "f115": 5.642596, "f116": 51975.5899, "f117": 1.293397, "f118": 2.071232, "f119": 2.683706, "f120": -1.316635, "f121": -1.798607, "f122": -3.026084, "f123": 2388.1891, "f124": 3.067174, "f125": 0.632552, "f126": 1.322201, "f127": 3.480866}}
+-{"id": "gas_b01_000006", "inputs": {"f000": 79872.1308, "f001": 2.566183, "f002": -0.824276, "f003": -1.407632, "f004": -1.863665, "f005": 3581.2419, "f006": 3.801432, "f007": 1.030426, "f008": 1.994314, "f009": 2.499493, "f010": -0.898174, "f011": 16.623774, "f012": -1.406994, "f013": -1.944686, "f014": 12317.599, "f015": 9.126387, "f016": 3.407953, "f017": 6.431166, "f018": 7.407149, "f019": -3.151739, "f020": -5.09217, "f021": -5.657237, "f022": 24.791658, "f023": 10731.9632, "f024": 8.900291, "f025": 3.002584, "f026": 5.620025, "f027": 6.530042, "f028": -2.688513, "f029": -4.173558, "f030": -4.808914, "f031": 25.989573, "f032": -12.828155, "f033": -16.549555, "f034": -20.112821, "f035": 9835.1174, "f036": 6.299183, "f037": 2.389469, "f038": 3.796117, "f039": 5.553595, "f040": 4.288415, "f041": -2.118118, "f042": -2.906302, "f043": -3.433935, "f044": 9255.4179, "f045": 6.238049, "f046": 2.230755, "f047": 3.689638, "f048": 4.090581, "f049": -1.998723, "f050": 18.690482, "f051": -2.807461, "f052": -3.392109, "f053": 2606.0369, "f054": 3.490512, "f055": 0.716663, "f056": 1.241189, "f057": 1.65961, "f058": -0.671591, "f059": -1.043806, "f060": -1.42801, "f061": 27.19177, "f062": 3022.4085, "f063": 3.711339, "f064": 0.86534, "f065": 1.648878, "f066": 2.234066, "f067": -0.789451, "f068": -1.286708, "f069": -1.702029, "f070": 11188.9991, "f071": 8.323346, "f072": 28.636972, "f073": 3.068543, "f074": 5.292209, "f075": 5.952296, "f076": -2.785645, "f077": -4.210229, "f078": -4.818384, "f079": 11383.0917, "f080": 8.409444, "f081": 3.170084, "f082": 5.630515, "f083": -15.054684, "f084": 6.503255, "f085": -2.904447, "f086": -4.577134, "f087": -5.408941, "f088": 61319.5254, "f089": 4.253409, "f090": 14.423004, "f091": 21.247317, "f092": 22.601927, "f093": -11.321185, "f094": -18.399695, "f095": -13.930309, "f096": -17.156556, "f097": 67797.5839, "f098": 4.607981, "f099": 15.983838, "f100": 23.213847, "f101": 24.498189, "f102": -12.554298, "f103": -15.317321, "f104": -18.457715, "f105": -23.376017, "f106": 10784.8729, "f107": 6.575018, "f108": 2.675905, "f109": 4.299588, "f110": 4.751535, "f111": -2.3427, "f112": -3.263856, "f113": -5.629091, "f114": 8034.6098, "f115": 7.032801, "f116": 69637.2754, "f117": 1.976083, "f118": 3.034488, "f119": 3.526779, "f120": -1.835185, "f121": -2.530747, "f122": -2.897946, "f123": 3135.2399, "f124": 3.69866, "f125": 0.922801, "f126": 1.939194, "f127": 4.365858}}
++{"id": "gas_b01_000001", "inputs": {"f000": 15596.1621, "f001": 1.868245, "f002": 2.371604, "f003": 2.803678, "f004": 7.512213, "f005": -2.739388, "f006": -3.344671, "f007": -4.847512, "f008": 15326.6914, "f009": 1.768526, "f010": 2.269085, "f011": 2.713374, "f012": 6.915721, "f013": -2.488324, "f014": -3.082212, "f015": -5.056975, "f016": 2789.3831, "f017": 2.754759, "f018": 0.43044, "f019": 0.649457, "f020": 1.795029, "f021": -0.426662, "f022": -0.584313, "f023": -1.438976, "f024": 2581.5686, "f025": 2.680623, "f026": 0.399746, "f027": 0.605065, "f028": 1.786704, "f029": -0.400115, "f030": -0.550743, "f031": -1.728611, "f032": 685.3994, "f033": 1.682904, "f034": 0.122736, "f035": 0.223703, "f036": 0.584691, "f037": -0.138196, "f038": -0.236907, "f039": -0.781959, "f040": 797.7738, "f041": 1.742488, "f042": 0.152483, "f043": 0.218904, "f044": 0.841862, "f045": -0.164646, "f046": -0.31572, "f047": -0.791447, "f048": 3128.8489, "f049": 3.605537, "f050": 0.532422, "f051": 0.763062, "f052": 2.118983, "f053": -0.557197, "f054": -0.809953, "f055": -2.34413, "f056": 3136.8778, "f057": 3.555169, "f058": 0.535883, "f059": 0.761388, "f060": 1.499244, "f061": -0.57148, "f062": -0.944425, "f063": -2.658358, "f064": 13540.6738, "f065": 1.765738, "f066": 2.006883, "f067": 2.519022, "f068": 6.26143, "f069": -2.172101, "f070": -2.694967, "f071": -3.791499, "f072": 13831.7539, "f073": 1.746493, "f074": 2.057165, "f075": 2.391239, "f076": 5.695234, "f077": -2.350776, "f078": -2.888766, "f079": -8.129869, "f080": 3020.9191, "f081": 2.819354, "f082": 0.47452, "f083": 0.723993, "f084": 2.16013, "f085": -0.4679, "f086": -0.638167, "f087": -1.64365, "f088": 2185.9741, "f089": 2.949381, "f090": 0.342575, "f091": 0.51509, "f092": 1.340477, "f093": -0.36103, "f094": -0.493482, "f095": -1.200617, "f096": 862.7479, "f097": 1.779291, "f098": 0.165138, "f099": 0.246473, "f100": 1.358106, "f101": -0.187465, "f102": -0.416382, "f103": -1.058061, "f104": 1059.7562, "f105": 1.896047, "f106": 0.198946, "f107": 0.334017, "f108": 0.815048, "f109": -0.204467, "f110": -0.345119, "f111": -0.969336, "f112": 3357.1124, "f113": 3.860647, "f114": 0.580818, "f115": 0.80683, "f116": 1.729739, "f117": -0.619214, "f118": -1.071137, "f119": -3.037772, "f120": 3037.039, "f121": 3.972203, "f122": 0.527291, "f123": 0.728443, "f124": 1.445783, "f125": -0.545079, "f126": -0.902241, "f127": -2.654529}}
++{"id": "gas_b01_000002", "inputs": {"f000": 26402.0704, "f001": 2.532401, "f002": 5.411209, "f003": 6.509906, "f004": 7.658469, "f005": -4.722217, "f006": -5.817651, "f007": -7.518333, "f008": 23855.7812, "f009": 2.164706, "f010": 4.901063, "f011": 5.971392, "f012": 6.978131, "f013": -4.199424, "f014": -5.22109, "f015": -7.604863, "f016": 3882.9057, "f017": 3.155054, "f018": 0.802987, "f019": 1.172245, "f020": 1.570895, "f021": -0.697881, "f022": -0.944655, "f023": -1.334743, "f024": 3651.0427, "f025": 3.130669, "f026": 0.739278, "f027": 1.101765, "f028": 1.428631, "f029": -0.659641, "f030": -0.915543, "f031": -1.334217, "f032": 982.949, "f033": 1.933877, "f034": 0.233308, "f035": 0.378052, "f036": 0.717916, "f037": -0.225572, "f038": -0.354591, "f039": -0.748061, "f040": 1162.2378, "f041": 2.039431, "f042": 0.278337, "f043": 0.486908, "f044": 0.840494, "f045": -0.271369, "f046": -0.473164, "f047": -0.718214, "f048": 4332.1543, "f049": 3.990162, "f050": 1.002503, "f051": 1.586233, "f052": 1.926608, "f053": -0.913245, "f054": -1.335612, "f055": -1.773328, "f056": 4387.5284, "f057": 4.011519, "f058": 1.009769, "f059": 1.64783, "f060": 1.962858, "f061": -0.944028, "f062": -1.631468, "f063": -1.925095, "f064": 20553.5645, "f065": 2.10887, "f066": 4.266941, "f067": 5.185937, "f068": 6.398693, "f069": -3.636176, "f070": -4.497039, "f071": -7.464548, "f072": 22540.1933, "f073": 2.222146, "f074": 4.621283, "f075": 5.57362, "f076": 6.756039, "f077": -3.986434, "f078": -4.953663, "f079": -6.561748, "f080": 4240.3011, "f081": 3.262893, "f082": 0.887237, "f083": 1.297617, "f084": 1.630074, "f085": -0.768036, "f086": -1.244472, "f087": -1.419646, "f088": 3079.0621, "f089": 3.399659, "f090": 0.649639, "f091": 0.948781, "f092": 1.36955, "f093": -0.598444, "f094": -0.820868, "f095": -1.081919, "f096": 1237.0131, "f097": 2.067927, "f098": 0.305793, "f099": 0.558008, "f100": 0.948564, "f101": -0.289557, "f102": -0.501078, "f103": -1.191404, "f104": 1459.6356, "f105": 2.149242, "f106": 0.361007, "f107": 0.614619, "f108": 0.950204, "f109": -0.327339, "f110": -0.503861, "f111": -0.838039, "f112": 4685.7753, "f113": 4.277604, "f114": 1.080629, "f115": 1.818559, "f116": 2.237534, "f117": -1.004812, "f118": -1.530519, "f119": -1.994993, "f120": 4176.4453, "f121": 4.281373, "f122": 0.980205, "f123": 1.62805, "f124": 1.951172, "f125": -0.889333, "f126": -1.323505, "f127": -1.749225}}
++{"id": "gas_b01_000003", "inputs": {"f000": 42103.582, "f001": 3.454189, "f002": 8.198175, "f003": 10.508439, "f004": 11.611003, "f005": -7.668313, "f006": -9.478675, "f007": -12.230939, "f008": 37562.3008, "f009": 2.840403, "f010": 7.386357, "f011": 9.511703, "f012": 12.129657, "f013": -6.689464, "f014": -8.184333, "f015": -10.196169, "f016": 5476.3898, "f017": 3.929721, "f018": 1.132118, "f019": 1.717418, "f020": 2.050157, "f021": -1.052941, "f022": -1.43627, "f023": -1.956262, "f024": 5140.8302, "f025": 3.880357, "f026": 1.054304, "f027": 1.6496, "f028": 1.964727, "f029": -0.995282, "f030": -1.377502, "f031": -1.844021, "f032": 1409.2183, "f033": 2.316449, "f034": 0.335154, "f035": 0.572576, "f036": 0.93273, "f037": -0.337312, "f038": -0.532147, "f039": -1.011991, "f040": 1647.678, "f041": 2.443898, "f042": 0.405582, "f043": 0.725644, "f044": 1.006433, "f045": -0.403554, "f046": -0.676717, "f047": -1.008518, "f048": 6145.6659, "f049": 4.998625, "f050": 1.426344, "f051": 2.407405, "f052": 2.856787, "f053": -1.37707, "f054": -1.994748, "f055": -2.445191, "f056": 6197.3047, "f057": 4.99781, "f058": 1.473118, "f059": 2.545978, "f060": 3.331699, "f061": -1.420663, "f062": -2.18512, "f063": -2.625092, "f064": 32366.9336, "f065": 2.742087, "f066": 6.419288, "f067": 8.29021, "f068": 9.709606, "f069": -5.792984, "f070": -7.171543, "f071": -9.797253, "f072": 35597.002, "f073": 2.916899, "f074": 6.969954, "f075": 8.951225, "f076": 10.413684, "f077": -6.441517, "f078": -7.914062, "f079": -9.973361, "f080": 5968.8666, "f081": 4.056138, "f082": 1.262938, "f083": 1.935885, "f084": 2.346947, "f085": -1.159097, "f086": -1.791556, "f087": -2.233596, "f088": 4409.1721, "f089": 4.286887, "f090": 0.917809, "f091": 1.390353, "f092": 1.810937, "f093": -0.909467, "f094": -1.254904, "f095": -1.732933, "f096": 1735.0383, "f097": 2.466508, "f098": 0.450574, "f099": 0.841068, "f100": 1.808291, "f101": -0.426742, "f102": -0.711579, "f103": -1.129027, "f104": 2040.1528, "f105": 2.572696, "f106": 0.509803, "f107": 0.93263, "f108": 1.248513, "f109": -0.475471, "f110": -0.730332, "f111": -1.126488, "f112": 6630.1836, "f113": 5.369827, "f114": 1.567405, "f115": 2.790448, "f116": 3.279244, "f117": -1.518135, "f118": -2.384784, "f119": -2.867291, "f120": 5914.6685, "f121": 5.396827, "f122": 1.403973, "f123": 2.476956, "f124": 3.039841, "f125": -1.334558, "f126": -1.993659, "f127": -2.34837}}
++{"id": "gas_b01_000004", "inputs": {"f000": 42825.9883, "f001": 3.451192, "f002": 12.11394, "f003": 16.266853, "f004": 39.910056, "f005": -7.849409, "f006": -9.689894, "f007": -11.921704, "f008": 38379.0664, "f009": 2.851173, "f010": 10.840889, "f011": 14.566782, "f012": 39.100492, "f013": -6.878915, "f014": -8.470092, "f015": -10.739835, "f016": 5670.7144, "f017": 3.994661, "f018": 1.587322, "f019": 2.963585, "f020": 2.889819, "f021": -1.116192, "f022": -1.504534, "f023": -2.15971, "f024": 5343.8337, "f025": 3.962529, "f026": 1.479765, "f027": 2.653653, "f028": 2.753598, "f029": -1.061584, "f030": -1.465905, "f031": -2.027846, "f032": 1499.3987, "f033": 2.415714, "f034": 0.47623, "f035": 0.834066, "f036": 1.316245, "f037": -0.373295, "f038": -0.562486, "f039": -1.005683, "f040": 1747.0367, "f041": 2.543528, "f042": 0.575862, "f043": 1.04536, "f044": 1.582893, "f045": -0.437584, "f046": -0.720969, "f047": -1.172276, "f048": 6361.2179, "f049": 5.11854, "f050": 2.016031, "f051": 3.5118, "f052": 3.989634, "f053": -1.468832, "f054": -2.164832, "f055": -2.952224, "f056": 6443.5758, "f057": 5.138118, "f058": 2.067199, "f059": 3.618647, "f060": 4.262233, "f061": -1.521618, "f062": -2.328864, "f063": -2.871851, "f064": 33300.6055, "f065": 2.765042, "f066": 9.397436, "f067": 13.022406, "f068": 29.111833, "f069": -5.99902, "f070": -7.466897, "f071": -9.590399, "f072": 36487.1211, "f073": 2.937415, "f074": 10.300845, "f075": 14.504802, "f076": 29.353683, "f077": -6.624663, "f078": -8.135443, "f079": -10.433171, "f080": 6187.1446, "f081": 4.127966, "f082": 1.772427, "f083": 3.242992, "f084": 3.232927, "f085": -1.233289, "f086": -1.676956, "f087": -2.11083, "f088": 4570.3443, "f089": 4.382205, "f090": 1.298156, "f091": 2.334433, "f092": 2.427754, "f093": -0.96475, "f094": -1.315083, "f095": -1.575122, "f096": 1837.0551, "f097": 2.560248, "f098": 0.626115, "f099": 1.226975, "f100": 1.828968, "f101": -0.463871, "f102": -0.785627, "f103": -1.249903, "f104": 2144.8436, "f105": 2.660842, "f106": 0.714324, "f107": 1.322181, "f108": 1.883925, "f109": -0.513716, "f110": -0.777995, "f111": -1.134804, "f112": 6933.2844, "f113": 5.50727, "f114": 2.215701, "f115": 4.04255, "f116": 4.67511, "f117": -1.644751, "f118": -2.607199, "f119": -3.058086, "f120": 6147.4744, "f121": 5.501071, "f122": 1.981933, "f123": 3.569823, "f124": 4.049197, "f125": -1.432205, "f126": -2.146158, "f127": -2.488957}}
++{"id": "gas_b01_000005", "inputs": {"f000": 58151.1757, "f001": 4.194839, "f002": 11.455096, "f003": 15.715298, "f004": 17.654915, "f005": -11.083364, "f006": -13.580692, "f007": -16.407848, "f008": 51975.5899, "f009": 3.480866, "f010": 10.409176, "f011": 14.379885, "f012": 15.387529, "f013": -9.54357, "f014": -11.707853, "f015": -14.370753, "f016": 7483.3656, "f017": 5.074172, "f018": 1.5761, "f019": 2.55801, "f020": 3.389052, "f021": -1.515863, "f022": -2.059119, "f023": -2.494956, "f024": 6995.2396, "f025": 4.995555, "f026": 1.474554, "f027": 2.500523, "f028": 2.981684, "f029": -1.436586, "f030": -2.006992, "f031": -2.42473, "f032": 1976.1011, "f033": 2.893531, "f034": 0.480052, "f035": 0.871868, "f036": 1.301642, "f037": -0.487181, "f038": -0.753798, "f039": -1.628245, "f040": 2286.8792, "f041": 3.058936, "f042": 0.581186, "f043": 1.145093, "f044": 1.508896, "f045": -0.582666, "f046": -0.949063, "f047": -1.270385, "f048": 8474.3696, "f049": 6.673105, "f050": 2.025916, "f051": 3.650673, "f052": 4.291259, "f053": -1.985612, "f054": -2.99295, "f055": -3.44664, "f056": 8547.2146, "f057": 6.68909, "f058": 2.078846, "f059": 3.889228, "f060": 4.392452, "f061": -2.073675, "f062": -3.30519, "f063": -3.792976, "f064": 45212.6523, "f065": 3.38421, "f066": 9.083462, "f067": 12.5758, "f068": 13.600584, "f069": -8.326705, "f070": -10.152834, "f071": -12.30118, "f072": 49670.9785, "f073": 3.602189, "f074": 9.905257, "f075": 13.542131, "f076": 14.934498, "f077": -9.292178, "f078": -12.009161, "f079": -13.677505, "f080": 8128.6561, "f081": 5.244599, "f082": 1.762437, "f083": 2.896088, "f084": 3.339938, "f085": -1.674587, "f086": -2.412309, "f087": -2.787965, "f088": 6086.2545, "f089": 5.642596, "f090": 1.293397, "f091": 2.071232, "f092": 2.683706, "f093": -1.316635, "f094": -1.798607, "f095": -3.026084, "f096": 2388.1891, "f097": 3.067174, "f098": 0.632552, "f099": 1.322201, "f100": 1.666461, "f101": -0.611909, "f102": -1.018826, "f103": -1.770461, "f104": 2784.4952, "f105": 3.196657, "f106": 0.71681, "f107": 1.419936, "f108": 1.845668, "f109": -0.663462, "f110": -1.022919, "f111": -1.602759, "f112": 9179.2338, "f113": 7.214645, "f114": 2.23609, "f115": 4.367815, "f116": 4.946454, "f117": -2.249702, "f118": -3.594763, "f119": -4.18192, "f120": 8158.6449, "f121": 7.174334, "f122": 1.993808, "f123": 3.829303, "f124": 4.402448, "f125": -1.930107, "f126": -2.931265, "f127": -4.088756}}
++{"id": "gas_b01_000006", "inputs": {"f000": 79872.1308, "f001": 5.553595, "f002": 18.690482, "f003": 27.19177, "f004": 28.636972, "f005": -15.054684, "f006": -18.399695, "f007": -23.376017, "f008": 69637.2754, "f009": 4.365858, "f010": 16.623774, "f011": 24.791658, "f012": 25.989573, "f013": -12.828155, "f014": -16.549555, "f015": -20.112821, "f016": 9835.1174, "f017": 6.299183, "f018": 2.389469, "f019": 3.796117, "f020": 4.288415, "f021": -2.118118, "f022": -2.906302, "f023": -3.433935, "f024": 9255.4179, "f025": 6.238049, "f026": 2.230755, "f027": 3.689638, "f028": 4.090581, "f029": -1.998723, "f030": -2.807461, "f031": -3.392109, "f032": 2606.0369, "f033": 3.490512, "f034": 0.716663, "f035": 1.241189, "f036": 1.65961, "f037": -0.671591, "f038": -1.043806, "f039": -1.42801, "f040": 3022.4085, "f041": 3.711339, "f042": 0.86534, "f043": 1.648878, "f044": 2.234066, "f045": -0.789451, "f046": -1.286708, "f047": -1.702029, "f048": 11188.9991, "f049": 8.323346, "f050": 3.068543, "f051": 5.292209, "f052": 5.952296, "f053": -2.785645, "f054": -4.210229, "f055": -4.818384, "f056": 11383.0917, "f057": 8.409444, "f058": 3.170084, "f059": 5.630515, "f060": 6.503255, "f061": -2.904447, "f062": -4.577134, "f063": -5.408941, "f064": 61319.5254, "f065": 4.253409, "f066": 14.423004, "f067": 21.247317, "f068": 22.601927, "f069": -11.321185, "f070": -13.930309, "f071": -17.156556, "f072": 67797.5839, "f073": 4.607981, "f074": 15.983838, "f075": 23.213847, "f076": 24.498189, "f077": -12.554298, "f078": -15.317321, "f079": -18.457715, "f080": 10784.8729, "f081": 6.575018, "f082": 2.675905, "f083": 4.299588, "f084": 4.751535, "f085": -2.3427, "f086": -3.263856, "f087": -5.629091, "f088": 8034.6098, "f089": 7.032801, "f090": 1.976083, "f091": 3.034488, "f092": 3.526779, "f093": -1.835185, "f094": -2.530747, "f095": -2.897946, "f096": 3135.2399, "f097": 3.69866, "f098": 0.922801, "f099": 1.939194, "f100": 2.566183, "f101": -0.824276, "f102": -1.407632, "f103": -1.863665, "f104": 3581.2419, "f105": 3.801432, "f106": 1.030426, "f107": 1.994314, "f108": 2.499493, "f109": -0.898174, "f110": -1.406994, "f111": -1.944686, "f112": 12317.599, "f113": 9.126387, "f114": 3.407953, "f115": 6.431166, "f116": 7.407149, "f117": -3.151739, "f118": -5.09217, "f119": -5.657237, "f120": 10731.9632, "f121": 8.900291, "f122": 3.002584, "f123": 5.620025, "f124": 6.530042, "f125": -2.688513, "f126": -4.173558, "f127": -4.808914}}
+diff --git a/tests/fixtures/stages_a/stage-02/features.jsonl b/tests/fixtures/stages_a/stage-02/features.jsonl
+index d0cec42..c016452 100644
+--- a/tests/fixtures/stages_a/stage-02/features.jsonl
++++ b/tests/fixtures/stages_a/stage-02/features.jsonl
+@@ -1,6 +1,6 @@
+-{"id": "gas_b02_000001", "inputs": {"f000": 21749.5635, "f001": 1.820696, "f002": -0.332063, "f003": -0.530287, "f004": -1.500841, "f005": 1657.308, "f006": 2.161844, "f007": 0.553001, "f008": 1.157846, "f009": 1.508133, "f010": -0.334765, "f011": 3.612213, "f012": -0.53505, "f013": -1.521051, "f014": 3955.4094, "f015": 2.519815, "f016": 1.205705, "f017": 2.145977, "f018": 2.597082, "f019": -0.838715, "f020": -1.352179, "f021": -3.798715, "f022": 4.28157, "f023": 3573.0447, "f024": 2.582159, "f025": 1.120364, "f026": 2.113358, "f027": 2.388007, "f028": -0.760981, "f029": -1.218104, "f030": -1.605704, "f031": 5.026986, "f032": -3.252127, "f033": -3.99553, "f034": -11.599578, "f035": 2601.8249, "f036": 2.085748, "f037": 0.723314, "f038": 1.161237, "f039": 2.627488, "f040": 1.587376, "f041": -0.516412, "f042": -0.82478, "f043": -1.112882, "f044": 2602.6865, "f045": 2.074977, "f046": 0.723795, "f047": 1.216273, "f048": 2.594866, "f049": -0.520201, "f050": 3.507524, "f051": -0.855015, "f052": -2.791243, "f053": 1218.5497, "f054": 2.092544, "f055": 0.395898, "f056": 0.863491, "f057": 1.145358, "f058": -0.252613, "f059": -0.408573, "f060": -1.150768, "f061": 4.110899, "f062": 1407.7876, "f063": 2.104463, "f064": 0.44639, "f065": 0.912604, "f066": 1.218736, "f067": -0.292121, "f068": -0.48432, "f069": -1.309839, "f070": 3321.709, "f071": 2.41484, "f072": 5.015697, "f073": 1.03039, "f074": 1.959228, "f075": 2.460395, "f076": -0.70982, "f077": -1.184975, "f078": -1.387163, "f079": 3501.0945, "f080": 2.406442, "f081": 1.068712, "f082": 1.984295, "f083": -3.474738, "f084": 2.354542, "f085": -0.744714, "f086": -1.227309, "f087": -3.471172, "f088": 20407.4551, "f089": 2.849163, "f090": 3.246597, "f091": 3.794115, "f092": 4.485362, "f093": -2.902923, "f094": -4.569693, "f095": -3.666017, "f096": -9.839388, "f097": 24773.999, "f098": 2.947995, "f099": 3.898243, "f100": 4.526107, "f101": 5.47442, "f102": -3.691419, "f103": -4.553467, "f104": -12.050995, "f105": -13.448491, "f106": 3173.884, "f107": 2.201685, "f108": 0.871304, "f109": 1.315971, "f110": 1.62918, "f111": -0.604284, "f112": -0.911772, "f113": -2.622255, "f114": 2369.0144, "f115": 2.202927, "f116": 21138.044, "f117": 0.675708, "f118": 1.110452, "f119": 1.405526, "f120": -0.477064, "f121": -0.760527, "f122": -0.986015, "f123": 1636.1588, "f124": 2.16398, "f125": 0.535716, "f126": 1.052986, "f127": 2.713281}}
+-{"id": "gas_b02_000002", "inputs": {"f000": 44240.5029, "f001": 2.486318, "f002": -0.515123, "f003": -0.798402, "f004": -1.163281, "f005": 2582.1899, "f006": 2.96159, "f007": 0.950969, "f008": 2.306715, "f009": 2.919239, "f010": -0.532555, "f011": 8.512048, "f012": -0.861866, "f013": -1.196304, "f014": 6842.0261, "f015": 4.211758, "f016": 2.225815, "f017": 4.432344, "f018": 4.964263, "f019": -1.390097, "f020": -2.045014, "f021": -2.404711, "f022": 10.743542, "f023": 6096.0249, "f024": 4.313923, "f025": 2.043073, "f026": 4.367389, "f027": 4.970501, "f028": -1.277148, "f029": -1.94909, "f030": -2.349524, "f031": 11.512547, "f032": -6.916281, "f033": -9.015912, "f034": -10.007661, "f035": 4940.8962, "f036": 3.596926, "f037": 1.337665, "f038": 2.39362, "f039": 4.734847, "f040": 2.645707, "f041": -0.892834, "f042": -1.209882, "f043": -1.564656, "f044": 4953.6831, "f045": 3.527018, "f046": 1.323978, "f047": 2.373133, "f048": 3.399857, "f049": -0.883676, "f050": 8.465927, "f051": -1.276746, "f052": -2.748824, "f053": 1959.3813, "f054": 2.901716, "f055": 0.683342, "f056": 1.699412, "f057": 2.299562, "f058": -0.409589, "f059": -0.656458, "f060": -1.052026, "f061": 10.472258, "f062": 2260.3248, "f063": 2.902636, "f064": 0.764272, "f065": 1.761054, "f066": 2.088493, "f067": -0.462832, "f068": -0.693265, "f069": -0.955113, "f070": 5807.6234, "f071": 4.055068, "f072": 12.127556, "f073": 1.864651, "f074": 3.987934, "f075": 4.457617, "f076": -1.18457, "f077": -1.767855, "f078": -2.36534, "f079": 6122.0031, "f080": 3.99478, "f081": 1.926326, "f082": 3.967135, "f083": -7.794601, "f084": 4.506397, "f085": -1.227935, "f086": -1.744692, "f087": -2.507674, "f088": 39371.9209, "f089": 5.296057, "f090": 7.512371, "f091": 9.264492, "f092": 9.872417, "f093": -6.281493, "f094": -10.380901, "f095": -8.076289, "f096": -13.821623, "f097": 46703.0019, "f098": 5.188981, "f099": 8.935041, "f100": 11.195765, "f101": 11.818322, "f102": -7.644882, "f103": -9.567108, "f104": -15.830788, "f105": -11.469262, "f106": 5850.4802, "f107": 3.717538, "f108": 1.59954, "f109": 2.706447, "f110": 3.083557, "f111": -1.039164, "f112": -1.416813, "f113": -2.173562, "f114": 4330.5199, "f115": 3.722393, "f116": 41403.9775, "f117": 1.232009, "f118": 2.271416, "f119": 2.560336, "f120": -0.810536, "f121": -1.119311, "f122": -1.531264, "f123": 2563.6379, "f124": 2.960525, "f125": 0.910096, "f126": 2.051669, "f127": 4.997612}}
+-{"id": "gas_b02_000003", "inputs": {"f000": 68772.5175, "f001": 3.460136, "f002": -0.671301, "f003": -1.000354, "f004": -1.487174, "f005": 3204.2544, "f006": 3.403279, "f007": 1.196609, "f008": 3.028432, "f009": 3.74322, "f010": -0.692017, "f011": 12.819989, "f012": -1.150905, "f013": -1.976136, "f014": 8964.0998, "f015": 5.290577, "f016": 2.91305, "f017": 6.215735, "f018": 7.04627, "f019": -1.905266, "f020": -2.833125, "f021": -4.892295, "f022": 17.056267, "f023": 7867.2899, "f024": 5.301873, "f025": 2.652663, "f026": 5.948563, "f027": 6.630909, "f028": -1.734698, "f029": -2.711049, "f030": -4.50132, "f031": 17.887395, "f032": -11.550467, "f033": -14.312501, "f034": -16.644908, "f035": 6448.0721, "f036": 4.407664, "f037": 1.753448, "f038": 3.25887, "f039": 7.185827, "f040": 3.680344, "f041": -1.234064, "f042": -1.654513, "f043": -2.201029, "f044": 6496.1289, "f045": 4.374607, "f046": 1.721112, "f047": 3.272768, "f048": 4.432163, "f049": -1.21859, "f050": 12.939696, "f051": -1.688561, "f052": -3.57841, "f053": 2470.2889, "f054": 3.374293, "f055": 0.860196, "f056": 2.223278, "f057": 2.72047, "f058": -0.542549, "f059": -0.857364, "f060": -1.62971, "f061": 16.515253, "f062": 2885.0124, "f063": 3.441021, "f064": 0.978334, "f065": 2.420954, "f066": 3.057975, "f067": -0.610457, "f068": -0.898078, "f069": -1.451626, "f070": 7511.8254, "f071": 4.979512, "f072": 17.584706, "f073": 2.420301, "f074": 5.352861, "f075": 6.110715, "f076": -1.628155, "f077": -2.388063, "f078": -3.924452, "f079": 7981.6276, "f080": 4.986609, "f081": 2.505993, "f082": 5.471074, "f083": -13.122877, "f084": 6.392545, "f085": -1.675617, "f086": -2.348892, "f087": -3.753353, "f088": 58556.2929, "f089": 7.55622, "f090": 11.290998, "f091": 14.383708, "f092": 15.436211, "f093": -10.67151, "f094": -16.675905, "f095": -13.208461, "f096": -15.538334, "f097": 68090.3838, "f098": 7.490406, "f099": 13.215032, "f100": 16.735589, "f101": 17.604605, "f102": -12.145062, "f103": -15.147022, "f104": -40.954347, "f105": -19.863589, "f106": 7670.2915, "f107": 4.626209, "f108": 2.08085, "f109": 3.765581, "f110": 4.16808, "f111": -1.431446, "f112": -1.847992, "f113": -2.319573, "f114": 5640.6719, "f115": 4.580926, "f116": 62188.792, "f117": 1.588238, "f118": 3.056693, "f119": 3.501445, "f120": -1.122138, "f121": -1.494335, "f122": -2.143273, "f123": 3224.7167, "f124": 3.473162, "f125": 1.163587, "f126": 2.827995, "f127": 7.174904}}
+-{"id": "gas_b02_000004", "inputs": {"f000": 68632.8301, "f001": 4.00233, "f002": -0.767695, "f003": -1.12973, "f004": -1.777671, "f005": 3599.3106, "f006": 3.683582, "f007": 1.434062, "f008": 3.771243, "f009": 4.559309, "f010": -0.795082, "f011": 20.075783, "f012": -1.26477, "f013": -2.008626, "f014": 10176.1777, "f015": 5.80872, "f016": 3.602918, "f017": 7.804032, "f018": 8.808343, "f019": -2.243375, "f020": -3.247409, "f021": -4.278507, "f022": 27.092673, "f023": 9043.5935, "f024": 5.99539, "f025": 3.259087, "f026": 7.593368, "f027": 8.427209, "f028": -2.054283, "f029": -3.145986, "f030": -4.38949, "f031": 28.497865, "f032": -11.30362, "f033": -15.690707, "f034": -42.278174, "f035": 7380.5871, "f036": 4.912847, "f037": 2.175083, "f038": 4.234287, "f039": 6.923039, "f040": 4.750555, "f041": -1.474048, "f042": -2.087509, "f043": -3.011204, "f044": 7318.1543, "f045": 4.802547, "f046": 2.122949, "f047": 4.128097, "f048": 5.309772, "f049": -1.442512, "f050": 20.863585, "f051": -2.038493, "f052": -3.963493, "f053": 2787.6227, "f054": 3.657489, "f055": 1.037539, "f056": 2.74863, "f057": 3.587757, "f058": -0.625165, "f059": -0.954701, "f060": -1.30812, "f061": 27.186135, "f062": 3205.6069, "f063": 3.654103, "f064": 1.165302, "f065": 2.903527, "f066": 3.619131, "f067": -0.703266, "f068": -1.010066, "f069": -1.416204, "f070": 8616.6341, "f071": 5.598945, "f072": 28.511701, "f073": 2.980243, "f074": 6.785546, "f075": 7.710715, "f076": -1.918357, "f077": -2.908504, "f078": -3.343076, "f079": 9033.4458, "f080": 5.467421, "f081": 3.07674, "f082": 6.779766, "f083": -13.455499, "f084": 7.75553, "f085": -1.964534, "f086": -2.919698, "f087": -4.123566, "f088": 59402.6015, "f089": 7.685823, "f090": 17.603471, "f091": 22.617188, "f092": 23.622389, "f093": -10.718577, "f094": -18.530967, "f095": -15.623856, "f096": -17.268672, "f097": 70329.084, "f098": 7.398919, "f099": 19.927012, "f100": 25.646538, "f101": 27.044579, "f102": -12.639344, "f103": -18.629689, "f104": -19.140026, "f105": -24.082598, "f106": 8626.8542, "f107": 5.026475, "f108": 2.569281, "f109": 4.732481, "f110": 5.270722, "f111": -1.705827, "f112": -2.29837, "f113": -3.401854, "f114": 6466.0394, "f115": 5.139247, "f116": 60900.0478, "f117": 1.947185, "f118": 3.937232, "f119": 4.642369, "f120": -1.334312, "f121": -1.885995, "f122": -2.710004, "f123": 3565.5542, "f124": 3.684362, "f125": 1.363992, "f126": 3.365953, "f127": 7.047728}}
+-{"id": "gas_b02_000005", "inputs": {"f000": 76428.9717, "f001": 4.35774, "f002": -0.881423, "f003": -1.267264, "f004": -1.71707, "f005": 4006.1371, "f006": 3.982714, "f007": 1.515011, "f008": 3.985141, "f009": 4.776066, "f010": -0.910016, "f011": 17.918498, "f012": -1.453576, "f013": -1.802999, "f014": 12056.0061, "f015": 6.781015, "f016": 3.910929, "f017": 8.650714, "f018": 9.517429, "f019": -2.721928, "f020": -3.989978, "f021": -4.574838, "f022": 24.290709, "f023": 10392.5764, "f024": 6.735489, "f025": 3.522487, "f026": 8.245342, "f027": 9.268214, "f028": -2.435697, "f029": -3.776622, "f030": -4.187686, "f031": 25.439535, "f032": -12.144892, "f033": -15.282271, "f034": -17.592323, "f035": 8300.9015, "f036": 5.433144, "f037": 2.326943, "f038": 4.608669, "f039": 7.898322, "f040": 5.116835, "f041": -1.680095, "f042": -2.281893, "f043": -2.82807, "f044": 8339.8267, "f045": 5.40795, "f046": 2.285301, "f047": 4.534798, "f048": 6.205604, "f049": -1.650011, "f050": 19.106577, "f051": -2.291976, "f052": -3.734863, "f053": 3134.6037, "f054": 3.995079, "f055": 1.1022, "f056": 2.894889, "f057": 3.59446, "f058": -0.723864, "f059": -1.116067, "f060": -1.433094, "f061": 24.917995, "f062": 3647.9645, "f063": 4.048712, "f064": 1.257199, "f065": 3.117402, "f066": 3.863014, "f067": -0.811929, "f068": -1.178825, "f069": -1.49982, "f070": 9894.096, "f071": 6.280116, "f072": 26.40684, "f073": 3.21511, "f074": 7.344803, "f075": 8.247307, "f076": -2.28537, "f077": -3.429795, "f078": -3.922636, "f079": 10545.6695, "f080": 6.289562, "f081": 3.330489, "f082": 7.415884, "f083": -14.923576, "f084": 8.38989, "f085": -2.35757, "f086": -3.385548, "f087": -3.855464, "f088": 64719.7138, "f089": 8.35122, "f090": 16.372421, "f091": 21.310093, "f092": 22.360721, "f093": -11.802642, "f094": -18.863368, "f095": -14.883703, "f096": -18.546841, "f097": 78125.2402, "f098": 8.444508, "f099": 19.211567, "f100": 24.954137, "f101": 26.590843, "f102": -14.115034, "f103": -17.29372, "f104": -20.978373, "f105": -23.360438, "f106": 9827.4985, "f107": 5.67347, "f108": 2.764825, "f109": 5.206764, "f110": 5.700769, "f111": -1.940772, "f112": -2.566907, "f113": -2.872824, "f114": 7256.4618, "f115": 5.661461, "f116": 65385.9405, "f117": 2.0937, "f118": 4.270478, "f119": 4.742503, "f120": -1.532608, "f121": -2.077997, "f122": -2.456194, "f123": 4035.9988, "f124": 4.05631, "f125": 1.465537, "f126": 3.678602, "f127": 7.596745}}
+-{"id": "gas_b02_000006", "inputs": {"f000": 100000.3926, "f001": 5.513153, "f002": -1.118446, "f003": -1.661665, "f004": -2.274034, "f005": 4951.5434, "f006": 4.652962, "f007": 1.845757, "f008": 5.122655, "f009": 6.229883, "f010": -1.139352, "f011": 22.917272, "f012": -1.803139, "f013": -2.276302, "f014": 15663.9309, "f015": 8.497385, "f016": 5.055914, "f017": 11.398844, "f018": 12.746655, "f019": -3.689292, "f020": -5.533799, "f021": -6.282139, "f022": 32.033695, "f023": 13559.3616, "f024": 8.53412, "f025": 4.496301, "f026": 10.852582, "f027": 12.332648, "f028": -3.270087, "f029": -5.251693, "f030": -5.596326, "f031": 33.899341, "f032": -16.373821, "f033": -20.360749, "f034": -24.505611, "f035": 10753.3155, "f036": 6.810376, "f037": 2.986912, "f038": 6.022707, "f039": 9.904068, "f040": 6.647667, "f041": -2.238051, "f042": -3.023517, "f043": -3.634515, "f044": 10647.45, "f045": 6.642723, "f046": 2.916822, "f047": 5.853017, "f048": 7.491785, "f049": -2.183759, "f050": 25.241897, "f051": -3.00664, "f052": -5.153947, "f053": 3918.1164, "f054": 4.710592, "f055": 1.355992, "f056": 3.687894, "f057": 4.649816, "f058": -0.917431, "f059": -1.466068, "f060": -1.854148, "f061": 33.962423, "f062": 4509.7476, "f063": 4.727564, "f064": 1.539198, "f065": 3.95519, "f066": 4.7052, "f067": -1.035821, "f068": -1.58115, "f069": -1.894496, "f070": 12969.153, "f071": 8.002478, "f072": 35.588185, "f073": 4.131882, "f074": 9.512876, "f075": 10.825603, "f076": -3.085687, "f077": -4.671363, "f078": -5.221052, "f079": 13629.5491, "f080": 7.842822, "f081": 4.287405, "f082": 9.572114, "f083": -20.329435, "f084": 10.861593, "f085": -3.172535, "f086": -4.596372, "f087": -5.169107, "f088": 83550.7685, "f089": 10.58934, "f090": 21.454308, "f091": 28.788334, "f092": 30.02283, "f093": -15.992692, "f094": -25.379405, "f095": -20.022616, "f096": -22.696228, "f097": 99056.1982, "f098": 10.249048, "f099": 25.116394, "f100": 33.697433, "f101": 35.179872, "f102": -18.432159, "f103": -22.746495, "f104": -27.347988, "f105": -29.937616, "f106": 12482.1711, "f107": 6.94466, "f108": 3.533535, "f109": 6.753853, "f110": 7.467809, "f111": -2.54517, "f112": -3.373049, "f113": -4.114147, "f114": 9378.46, "f115": 7.086567, "f116": 84486.6406, "f117": 2.665779, "f118": 5.570075, "f119": 6.284557, "f120": -2.025514, "f121": -2.723464, "f122": -3.153174, "f123": 4946.5779, "f124": 4.705422, "f125": 1.77808, "f126": 4.679502, "f127": 9.598493}}
++{"id": "gas_b02_000001", "inputs": {"f000": 21749.5635, "f001": 2.627488, "f002": 3.507524, "f003": 4.110899, "f004": 5.015697, "f005": -3.474738, "f006": -4.569693, "f007": -13.448491, "f008": 21138.044, "f009": 2.713281, "f010": 3.612213, "f011": 4.28157, "f012": 5.026986, "f013": -3.252127, "f014": -3.99553, "f015": -11.599578, "f016": 2601.8249, "f017": 2.085748, "f018": 0.723314, "f019": 1.161237, "f020": 1.587376, "f021": -0.516412, "f022": -0.82478, "f023": -1.112882, "f024": 2602.6865, "f025": 2.074977, "f026": 0.723795, "f027": 1.216273, "f028": 2.594866, "f029": -0.520201, "f030": -0.855015, "f031": -2.791243, "f032": 1218.5497, "f033": 2.092544, "f034": 0.395898, "f035": 0.863491, "f036": 1.145358, "f037": -0.252613, "f038": -0.408573, "f039": -1.150768, "f040": 1407.7876, "f041": 2.104463, "f042": 0.44639, "f043": 0.912604, "f044": 1.218736, "f045": -0.292121, "f046": -0.48432, "f047": -1.309839, "f048": 3321.709, "f049": 2.41484, "f050": 1.03039, "f051": 1.959228, "f052": 2.460395, "f053": -0.70982, "f054": -1.184975, "f055": -1.387163, "f056": 3501.0945, "f057": 2.406442, "f058": 1.068712, "f059": 1.984295, "f060": 2.354542, "f061": -0.744714, "f062": -1.227309, "f063": -3.471172, "f064": 20407.4551, "f065": 2.849163, "f066": 3.246597, "f067": 3.794115, "f068": 4.485362, "f069": -2.902923, "f070": -3.666017, "f071": -9.839388, "f072": 24773.999, "f073": 2.947995, "f074": 3.898243, "f075": 4.526107, "f076": 5.47442, "f077": -3.691419, "f078": -4.553467, "f079": -12.050995, "f080": 3173.884, "f081": 2.201685, "f082": 0.871304, "f083": 1.315971, "f084": 1.62918, "f085": -0.604284, "f086": -0.911772, "f087": -2.622255, "f088": 2369.0144, "f089": 2.202927, "f090": 0.675708, "f091": 1.110452, "f092": 1.405526, "f093": -0.477064, "f094": -0.760527, "f095": -0.986015, "f096": 1636.1588, "f097": 2.16398, "f098": 0.535716, "f099": 1.052986, "f100": 1.820696, "f101": -0.332063, "f102": -0.530287, "f103": -1.500841, "f104": 1657.308, "f105": 2.161844, "f106": 0.553001, "f107": 1.157846, "f108": 1.508133, "f109": -0.334765, "f110": -0.53505, "f111": -1.521051, "f112": 3955.4094, "f113": 2.519815, "f114": 1.205705, "f115": 2.145977, "f116": 2.597082, "f117": -0.838715, "f118": -1.352179, "f119": -3.798715, "f120": 3573.0447, "f121": 2.582159, "f122": 1.120364, "f123": 2.113358, "f124": 2.388007, "f125": -0.760981, "f126": -1.218104, "f127": -1.605704}}
++{"id": "gas_b02_000002", "inputs": {"f000": 44240.5029, "f001": 4.734847, "f002": 8.465927, "f003": 10.472258, "f004": 12.127556, "f005": -7.794601, "f006": -10.380901, "f007": -11.469262, "f008": 41403.9775, "f009": 4.997612, "f010": 8.512048, "f011": 10.743542, "f012": 11.512547, "f013": -6.916281, "f014": -9.015912, "f015": -10.007661, "f016": 4940.8962, "f017": 3.596926, "f018": 1.337665, "f019": 2.39362, "f020": 2.645707, "f021": -0.892834, "f022": -1.209882, "f023": -1.564656, "f024": 4953.6831, "f025": 3.527018, "f026": 1.323978, "f027": 2.373133, "f028": 3.399857, "f029": -0.883676, "f030": -1.276746, "f031": -2.748824, "f032": 1959.3813, "f033": 2.901716, "f034": 0.683342, "f035": 1.699412, "f036": 2.299562, "f037": -0.409589, "f038": -0.656458, "f039": -1.052026, "f040": 2260.3248, "f041": 2.902636, "f042": 0.764272, "f043": 1.761054, "f044": 2.088493, "f045": -0.462832, "f046": -0.693265, "f047": -0.955113, "f048": 5807.6234, "f049": 4.055068, "f050": 1.864651, "f051": 3.987934, "f052": 4.457617, "f053": -1.18457, "f054": -1.767855, "f055": -2.36534, "f056": 6122.0031, "f057": 3.99478, "f058": 1.926326, "f059": 3.967135, "f060": 4.506397, "f061": -1.227935, "f062": -1.744692, "f063": -2.507674, "f064": 39371.9209, "f065": 5.296057, "f066": 7.512371, "f067": 9.264492, "f068": 9.872417, "f069": -6.281493, "f070": -8.076289, "f071": -13.821623, "f072": 46703.0019, "f073": 5.188981, "f074": 8.935041, "f075": 11.195765, "f076": 11.818322, "f077": -7.644882, "f078": -9.567108, "f079": -15.830788, "f080": 5850.4802, "f081": 3.717538, "f082": 1.59954, "f083": 2.706447, "f084": 3.083557, "f085": -1.039164, "f086": -1.416813, "f087": -2.173562, "f088": 4330.5199, "f089": 3.722393, "f090": 1.232009, "f091": 2.271416, "f092": 2.560336, "f093": -0.810536, "f094": -1.119311, "f095": -1.531264, "f096": 2563.6379, "f097": 2.960525, "f098": 0.910096, "f099": 2.051669, "f100": 2.486318, "f101": -0.515123, "f102": -0.798402, "f103": -1.163281, "f104": 2582.1899, "f105": 2.96159, "f106": 0.950969, "f107": 2.306715, "f108": 2.919239, "f109": -0.532555, "f110": -0.861866, "f111": -1.196304, "f112": 6842.0261, "f113": 4.211758, "f114": 2.225815, "f115": 4.432344, "f116": 4.964263, "f117": -1.390097, "f118": -2.045014, "f119": -2.404711, "f120": 6096.0249, "f121": 4.313923, "f122": 2.043073, "f123": 4.367389, "f124": 4.970501, "f125": -1.277148, "f126": -1.94909, "f127": -2.349524}}
++{"id": "gas_b02_000003", "inputs": {"f000": 68772.5175, "f001": 7.185827, "f002": 12.939696, "f003": 16.515253, "f004": 17.584706, "f005": -13.122877, "f006": -16.675905, "f007": -19.863589, "f008": 62188.792, "f009": 7.174904, "f010": 12.819989, "f011": 17.056267, "f012": 17.887395, "f013": -11.550467, "f014": -14.312501, "f015": -16.644908, "f016": 6448.0721, "f017": 4.407664, "f018": 1.753448, "f019": 3.25887, "f020": 3.680344, "f021": -1.234064, "f022": -1.654513, "f023": -2.201029, "f024": 6496.1289, "f025": 4.374607, "f026": 1.721112, "f027": 3.272768, "f028": 4.432163, "f029": -1.21859, "f030": -1.688561, "f031": -3.57841, "f032": 2470.2889, "f033": 3.374293, "f034": 0.860196, "f035": 2.223278, "f036": 2.72047, "f037": -0.542549, "f038": -0.857364, "f039": -1.62971, "f040": 2885.0124, "f041": 3.441021, "f042": 0.978334, "f043": 2.420954, "f044": 3.057975, "f045": -0.610457, "f046": -0.898078, "f047": -1.451626, "f048": 7511.8254, "f049": 4.979512, "f050": 2.420301, "f051": 5.352861, "f052": 6.110715, "f053": -1.628155, "f054": -2.388063, "f055": -3.924452, "f056": 7981.6276, "f057": 4.986609, "f058": 2.505993, "f059": 5.471074, "f060": 6.392545, "f061": -1.675617, "f062": -2.348892, "f063": -3.753353, "f064": 58556.2929, "f065": 7.55622, "f066": 11.290998, "f067": 14.383708, "f068": 15.436211, "f069": -10.67151, "f070": -13.208461, "f071": -15.538334, "f072": 68090.3838, "f073": 7.490406, "f074": 13.215032, "f075": 16.735589, "f076": 17.604605, "f077": -12.145062, "f078": -15.147022, "f079": -40.954347, "f080": 7670.2915, "f081": 4.626209, "f082": 2.08085, "f083": 3.765581, "f084": 4.16808, "f085": -1.431446, "f086": -1.847992, "f087": -2.319573, "f088": 5640.6719, "f089": 4.580926, "f090": 1.588238, "f091": 3.056693, "f092": 3.501445, "f093": -1.122138, "f094": -1.494335, "f095": -2.143273, "f096": 3224.7167, "f097": 3.473162, "f098": 1.163587, "f099": 2.827995, "f100": 3.460136, "f101": -0.671301, "f102": -1.000354, "f103": -1.487174, "f104": 3204.2544, "f105": 3.403279, "f106": 1.196609, "f107": 3.028432, "f108": 3.74322, "f109": -0.692017, "f110": -1.150905, "f111": -1.976136, "f112": 8964.0998, "f113": 5.290577, "f114": 2.91305, "f115": 6.215735, "f116": 7.04627, "f117": -1.905266, "f118": -2.833125, "f119": -4.892295, "f120": 7867.2899, "f121": 5.301873, "f122": 2.652663, "f123": 5.948563, "f124": 6.630909, "f125": -1.734698, "f126": -2.711049, "f127": -4.50132}}
++{"id": "gas_b02_000004", "inputs": {"f000": 68632.8301, "f001": 6.923039, "f002": 20.863585, "f003": 27.186135, "f004": 28.511701, "f005": -13.455499, "f006": -18.530967, "f007": -24.082598, "f008": 60900.0478, "f009": 7.047728, "f010": 20.075783, "f011": 27.092673, "f012": 28.497865, "f013": -11.30362, "f014": -15.690707, "f015": -42.278174, "f016": 7380.5871, "f017": 4.912847, "f018": 2.175083, "f019": 4.234287, "f020": 4.750555, "f021": -1.474048, "f022": -2.087509, "f023": -3.011204, "f024": 7318.1543, "f025": 4.802547, "f026": 2.122949, "f027": 4.128097, "f028": 5.309772, "f029": -1.442512, "f030": -2.038493, "f031": -3.963493, "f032": 2787.6227, "f033": 3.657489, "f034": 1.037539, "f035": 2.74863, "f036": 3.587757, "f037": -0.625165, "f038": -0.954701, "f039": -1.30812, "f040": 3205.6069, "f041": 3.654103, "f042": 1.165302, "f043": 2.903527, "f044": 3.619131, "f045": -0.703266, "f046": -1.010066, "f047": -1.416204, "f048": 8616.6341, "f049": 5.598945, "f050": 2.980243, "f051": 6.785546, "f052": 7.710715, "f053": -1.918357, "f054": -2.908504, "f055": -3.343076, "f056": 9033.4458, "f057": 5.467421, "f058": 3.07674, "f059": 6.779766, "f060": 7.75553, "f061": -1.964534, "f062": -2.919698, "f063": -4.123566, "f064": 59402.6015, "f065": 7.685823, "f066": 17.603471, "f067": 22.617188, "f068": 23.622389, "f069": -10.718577, "f070": -15.623856, "f071": -17.268672, "f072": 70329.084, "f073": 7.398919, "f074": 19.927012, "f075": 25.646538, "f076": 27.044579, "f077": -12.639344, "f078": -18.629689, "f079": -19.140026, "f080": 8626.8542, "f081": 5.026475, "f082": 2.569281, "f083": 4.732481, "f084": 5.270722, "f085": -1.705827, "f086": -2.29837, "f087": -3.401854, "f088": 6466.0394, "f089": 5.139247, "f090": 1.947185, "f091": 3.937232, "f092": 4.642369, "f093": -1.334312, "f094": -1.885995, "f095": -2.710004, "f096": 3565.5542, "f097": 3.684362, "f098": 1.363992, "f099": 3.365953, "f100": 4.00233, "f101": -0.767695, "f102": -1.12973, "f103": -1.777671, "f104": 3599.3106, "f105": 3.683582, "f106": 1.434062, "f107": 3.771243, "f108": 4.559309, "f109": -0.795082, "f110": -1.26477, "f111": -2.008626, "f112": 10176.1777, "f113": 5.80872, "f114": 3.602918, "f115": 7.804032, "f116": 8.808343, "f117": -2.243375, "f118": -3.247409, "f119": -4.278507, "f120": 9043.5935, "f121": 5.99539, "f122": 3.259087, "f123": 7.593368, "f124": 8.427209, "f125": -2.054283, "f126": -3.145986, "f127": -4.38949}}
++{"id": "gas_b02_000005", "inputs": {"f000": 76428.9717, "f001": 7.898322, "f002": 19.106577, "f003": 24.917995, "f004": 26.40684, "f005": -14.923576, "f006": -18.863368, "f007": -23.360438, "f008": 65385.9405, "f009": 7.596745, "f010": 17.918498, "f011": 24.290709, "f012": 25.439535, "f013": -12.144892, "f014": -15.282271, "f015": -17.592323, "f016": 8300.9015, "f017": 5.433144, "f018": 2.326943, "f019": 4.608669, "f020": 5.116835, "f021": -1.680095, "f022": -2.281893, "f023": -2.82807, "f024": 8339.8267, "f025": 5.40795, "f026": 2.285301, "f027": 4.534798, "f028": 6.205604, "f029": -1.650011, "f030": -2.291976, "f031": -3.734863, "f032": 3134.6037, "f033": 3.995079, "f034": 1.1022, "f035": 2.894889, "f036": 3.59446, "f037": -0.723864, "f038": -1.116067, "f039": -1.433094, "f040": 3647.9645, "f041": 4.048712, "f042": 1.257199, "f043": 3.117402, "f044": 3.863014, "f045": -0.811929, "f046": -1.178825, "f047": -1.49982, "f048": 9894.096, "f049": 6.280116, "f050": 3.21511, "f051": 7.344803, "f052": 8.247307, "f053": -2.28537, "f054": -3.429795, "f055": -3.922636, "f056": 10545.6695, "f057": 6.289562, "f058": 3.330489, "f059": 7.415884, "f060": 8.38989, "f061": -2.35757, "f062": -3.385548, "f063": -3.855464, "f064": 64719.7138, "f065": 8.35122, "f066": 16.372421, "f067": 21.310093, "f068": 22.360721, "f069": -11.802642, "f070": -14.883703, "f071": -18.546841, "f072": 78125.2402, "f073": 8.444508, "f074": 19.211567, "f075": 24.954137, "f076": 26.590843, "f077": -14.115034, "f078": -17.29372, "f079": -20.978373, "f080": 9827.4985, "f081": 5.67347, "f082": 2.764825, "f083": 5.206764, "f084": 5.700769, "f085": -1.940772, "f086": -2.566907, "f087": -2.872824, "f088": 7256.4618, "f089": 5.661461, "f090": 2.0937, "f091": 4.270478, "f092": 4.742503, "f093": -1.532608, "f094": -2.077997, "f095": -2.456194, "f096": 4035.9988, "f097": 4.05631, "f098": 1.465537, "f099": 3.678602, "f100": 4.35774, "f101": -0.881423, "f102": -1.267264, "f103": -1.71707, "f104": 4006.1371, "f105": 3.982714, "f106": 1.515011, "f107": 3.985141, "f108": 4.776066, "f109": -0.910016, "f110": -1.453576, "f111": -1.802999, "f112": 12056.0061, "f113": 6.781015, "f114": 3.910929, "f115": 8.650714, "f116": 9.517429, "f117": -2.721928, "f118": -3.989978, "f119": -4.574838, "f120": 10392.5764, "f121": 6.735489, "f122": 3.522487, "f123": 8.245342, "f124": 9.268214, "f125": -2.435697, "f126": -3.776622, "f127": -4.187686}}
++{"id": "gas_b02_000006", "inputs": {"f000": 100000.3926, "f001": 9.904068, "f002": 25.241897, "f003": 33.962423, "f004": 35.588185, "f005": -20.329435, "f006": -25.379405, "f007": -29.937616, "f008": 84486.6406, "f009": 9.598493, "f010": 22.917272, "f011": 32.033695, "f012": 33.899341, "f013": -16.373821, "f014": -20.360749, "f015": -24.505611, "f016": 10753.3155, "f017": 6.810376, "f018": 2.986912, "f019": 6.022707, "f020": 6.647667, "f021": -2.238051, "f022": -3.023517, "f023": -3.634515, "f024": 10647.45, "f025": 6.642723, "f026": 2.916822, "f027": 5.853017, "f028": 7.491785, "f029": -2.183759, "f030": -3.00664, "f031": -5.153947, "f032": 3918.1164, "f033": 4.710592, "f034": 1.355992, "f035": 3.687894, "f036": 4.649816, "f037": -0.917431, "f038": -1.466068, "f039": -1.854148, "f040": 4509.7476, "f041": 4.727564, "f042": 1.539198, "f043": 3.95519, "f044": 4.7052, "f045": -1.035821, "f046": -1.58115, "f047": -1.894496, "f048": 12969.153, "f049": 8.002478, "f050": 4.131882, "f051": 9.512876, "f052": 10.825603, "f053": -3.085687, "f054": -4.671363, "f055": -5.221052, "f056": 13629.5491, "f057": 7.842822, "f058": 4.287405, "f059": 9.572114, "f060": 10.861593, "f061": -3.172535, "f062": -4.596372, "f063": -5.169107, "f064": 83550.7685, "f065": 10.58934, "f066": 21.454308, "f067": 28.788334, "f068": 30.02283, "f069": -15.992692, "f070": -20.022616, "f071": -22.696228, "f072": 99056.1982, "f073": 10.249048, "f074": 25.116394, "f075": 33.697433, "f076": 35.179872, "f077": -18.432159, "f078": -22.746495, "f079": -27.347988, "f080": 12482.1711, "f081": 6.94466, "f082": 3.533535, "f083": 6.753853, "f084": 7.467809, "f085": -2.54517, "f086": -3.373049, "f087": -4.114147, "f088": 9378.46, "f089": 7.086567, "f090": 2.665779, "f091": 5.570075, "f092": 6.284557, "f093": -2.025514, "f094": -2.723464, "f095": -3.153174, "f096": 4946.5779, "f097": 4.705422, "f098": 1.77808, "f099": 4.679502, "f100": 5.513153, "f101": -1.118446, "f102": -1.661665, "f103": -2.274034, "f104": 4951.5434, "f105": 4.652962, "f106": 1.845757, "f107": 5.122655, "f108": 6.229883, "f109": -1.139352, "f110": -1.803139, "f111": -2.276302, "f112": 15663.9309, "f113": 8.497385, "f114": 5.055914, "f115": 11.398844, "f116": 12.746655, "f117": -3.689292, "f118": -5.533799, "f119": -6.282139, "f120": 13559.3616, "f121": 8.53412, "f122": 4.496301, "f123": 10.852582, "f124": 12.332648, "f125": -3.270087, "f126": -5.251693, "f127": -5.596326}}
+diff --git a/tests/test_assembly.py b/tests/test_assembly.py
+new file mode 100644
+index 0000000..8161659
+--- /dev/null
++++ b/tests/test_assembly.py
+@@ -0,0 +1,58 @@
++"""configs/harness.json decides which member class fills which role."""
++
++import json
++
++import pytest
++
++from zhixun_harness import assembly
++from zhixun_harness.config import HarnessConfig, load_config
++from zhixun_harness.errors import ConfigError
++from zhixun_harness.fakes import FakeEvaluator, FakePipeline, FakePredictor
++from zhixun_harness.official import OfficialPredictor
++
++
++class _Gateway:
++    call_ids = ()
++
++
++def test_fakes_by_default():
++    pipeline, evaluator = assembly.build_pipeline(HarnessConfig(), _Gateway())
++    assert isinstance(pipeline, FakePipeline) and isinstance(evaluator, FakeEvaluator)
++    assert isinstance(assembly.build_predictor(HarnessConfig()), OfficialPredictor)
++    assert isinstance(assembly.build_predictor(HarnessConfig(predictor="fake")), FakePredictor)
++
++
++def test_roles_route_to_member_classes_and_share_instances():
++    config = HarnessConfig(pipeline={
++        "diagnose": "tests.assembly_parts:Drift",
++        "evaluate_and_commit": "tests.assembly_parts:Member5",
++        "evaluator": "tests.assembly_parts:Member5",
++    })
++    pipeline, evaluator = assembly.build_pipeline(config, _Gateway())
++    assert pipeline.diagnose("bundle", {}, None) == ("drift", "bundle")
++    assert pipeline.evaluate_and_commit(None, None, None, {"g": 1}) == ("member5", {"g": 1})
++    assert evaluator is pipeline.parts["evaluate_and_commit"]      # one Member5 object for both roles
++    assert isinstance(pipeline._part("decide"), FakePipeline)      # unlisted role -> placeholder
++    from tests.assembly_parts import Drift
++    before = Drift.bound
++    pipeline.bind_round(object())
++    assert Drift.bound == before + 1
++
++
++@pytest.mark.parametrize("bad", [{"diagnose": "no_colon"}, {"unknown_role": "a:b"}, "real"])
++def test_bad_pipeline_config_is_rejected(bad):
++    with pytest.raises(ConfigError):
++        HarnessConfig(pipeline=bad)
++
++
++def test_unloadable_class_names_the_spec():
++    with pytest.raises(ConfigError, match="tests.assembly_parts:Missing"):
++        assembly.load_object("tests.assembly_parts:Missing")
++
++
++def test_runtime_config_from_env(tmp_path, monkeypatch):
++    path = tmp_path / "h.json"
++    path.write_text(json.dumps({"schema_version": "harness-config.v1", "predictor": "fake"}))
++    monkeypatch.setenv("CONTEST_CONFIG", str(path))
++    assert assembly.runtime_config().predictor == "fake"
++    assert load_config(path).pipeline == "fakes"
+diff --git a/tests/test_build_stages_a_uci.py b/tests/test_build_stages_a_uci.py
+new file mode 100644
+index 0000000..846ea7b
+--- /dev/null
++++ b/tests/test_build_stages_a_uci.py
+@@ -0,0 +1,66 @@
++"""10-stage local stream from raw UCI batches."""
++
++import json
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++from zhixun_harness.codec import normalize_stage, profile_from_raw
++from zhixun_harness.sources import LocalManifestSource
++
++ROOT = Path(__file__).resolve().parents[1]
++PACKAGE = ROOT / "cpu-a-guide-20261110-v1"
++
++
++def _write_batch(path: Path, rows: int, offset: float):
++    lines = []
++    for r in range(rows):
++        values = " ".join(f"{k}:{offset + r + k / 1000:.6f}" for k in range(1, 129))
++        lines.append(f"{(r % 6) + 1};10.0 {values}")
++    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
++
++
++def _run(raw: Path, out: Path, *extra):
++    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_stages_a_uci.py"),
++                    "--raw-dir", str(raw), "--output", str(out), *extra], check=True, cwd=str(ROOT))
++
++
++def _bundles(out: Path):
++    source, bundles = LocalManifestSource(out), []
++    while (descriptor := source.next()) is not None:
++        raw = source.read(descriptor)
++        bundles.append(normalize_stage(raw, profile_from_raw(raw)))
++    return bundles
++
++
++def test_per_batch_and_cumulative_stages(tmp_path):
++    raw = tmp_path / "raw"
++    raw.mkdir()
++    for batch, rows in ((1, 4), (2, 3), (3, 5)):
++        _write_batch(raw / f"batch{batch}.dat", rows, offset=100.0 * batch)
++    _run(raw, tmp_path / "per")
++    assert [b.sample_count for b in _bundles(tmp_path / "per")] == [4, 3, 5]
++    _run(raw, tmp_path / "cum", "--cumulative")
++    bundles = _bundles(tmp_path / "cum")
++    assert [b.sample_count for b in bundles] == [4, 7, 12]
++    # column k is UCI feature k+1 (numeric order, not string order)
++    first = bundles[0]
++    assert first.features[0, 2] == pytest.approx(100.0 + 3 / 1000)
++    assert first.features[0, 10] == pytest.approx(100.0 + 11 / 1000)
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_batch1_rows_match_official_train(tmp_path):
++    raw_dir = Path(__file__).resolve().parents[1] / "data" / "uci_gas"
++    if not (raw_dir / "batch1.dat").is_file():
++        pytest.skip("raw UCI batches not present under data/uci_gas")
++    from importlib import util
++    spec = util.spec_from_file_location("uci", ROOT / "scripts" / "build_stages_a_uci.py")
++    module = util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    ours = module.read_batch(raw_dir / "batch1.dat", 1)
++    official = [json.loads(line) for line in (PACKAGE / "public" / "train.jsonl").read_text().splitlines() if line]
++    assert [(r["id"], r["inputs"], r["answer"]) for r in ours] == \
++        [(r["id"], r["inputs"], r["answer"]) for r in official]
+diff --git a/tests/test_feature_order.py b/tests/test_feature_order.py
+new file mode 100644
+index 0000000..5e238e2
+--- /dev/null
++++ b/tests/test_feature_order.py
+@@ -0,0 +1,52 @@
++"""Column order must match the official baselines, or continued training is misaligned."""
++
++import json
++from pathlib import Path
++from types import SimpleNamespace
++
++import numpy as np
++import pytest
++
++from zhixun_harness.codec import bind_stage, normalize_stage, official_feature_order
++from zhixun_harness.official import import_baselines
++from zhixun_harness.sources import WorkspaceV2Source
++
++ROOT = Path(__file__).resolve().parents[1]
++PACKAGE_A = ROOT / "cpu-a-guide-20261110-v1"
++
++
++def _codec_name(official_path: str) -> str:
++    out = ""
++    for kind, value in json.loads(official_path):
++        out += f"[{value}]" if kind == "index" else (("." if out else "") + value)
++    return out
++
++
++def test_order_matches_official_flatten_for_nested_arrays():
++    # >10 list items and unsorted dict keys: the two ways a string sort goes wrong
++    inputs = {"sensors": [float(i) for i in range(21)], "settings": [1.0, 2.0, 3.0],
++              "b": {"z": 1.0, "a": 2.0}, "a": 0.5}
++    official_paths, _ = import_baselines().data.flatten(inputs)
++    assert list(official_feature_order(inputs)) == [_codec_name(p) for p in official_paths]
++    assert sorted(official_feature_order(inputs)) != list(official_feature_order(inputs))
++
++
++def _round(rows, validation, contract):
++    return SimpleNamespace(dataset_key="A", round_index=1, task=contract,
++                           data=SimpleNamespace(training_rows=lambda: iter(rows),
++                                                validation_rows=lambda: iter(validation)))
++
++
++@pytest.mark.skipif(not PACKAGE_A.is_dir(), reason="reference package is not present")
++def test_bundle_columns_equal_official_loader_on_package_a():
++    baselines = import_baselines()
++    config = json.loads((ROOT / "vendor/baselines/configs/A.json").read_text())
++    path = PACKAGE_A / "public" / "train.jsonl"
++    official = baselines.data.read_dataset(path, "classification", config["classes"])
++    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
++    source = WorkspaceV2Source(_round(rows, [], {"task_type": "classification", "classes": config["classes"]}))
++    bundle = bind_stage(normalize_stage(source.read(), source.profile), "round-0001")
++    assert list(bundle.ids) == list(official["ids"])
++    np.testing.assert_array_equal(bundle.features, official["x"])
++    model = baselines.model.Model.load(PACKAGE_A / "checkpoint.npz")
++    assert [_codec_name(p) for p in model.meta["paths"]] == list(source.profile.feature_paths)
+diff --git a/tests/test_image.py b/tests/test_image.py
+new file mode 100644
+index 0000000..b5a97af
+--- /dev/null
++++ b/tests/test_image.py
+@@ -0,0 +1,103 @@
++"""Acceptance checks against the built Docker image (Linux, offline, read-only, non-root).
++
++Skipped unless ZH_IMAGE names an image, e.g.:
++    ZH_IMAGE=zhixun-harness:0.1.0 python -m pytest -q tests/test_image.py
++scripts/check_image.sh builds the image, runs these, then exports it with docker save.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import subprocess
++import time
++import uuid
++from pathlib import Path
++
++import pytest
++
++from tests.test_round_protocol import PACKAGE, Host, build_start
++
++IMAGE = os.environ.get("ZH_IMAGE")
++pytestmark = pytest.mark.skipif(not IMAGE, reason="set ZH_IMAGE to an image to run acceptance checks")
++LOCKED = ["--network", "none", "--read-only", "--user", "65534:65534",
++          "--tmpfs", "/tmp:mode=1777", "--tmpfs", "/workspace:mode=1777"]
++
++
++def docker(*args, **kwargs):
++    return subprocess.run(["docker", *args], capture_output=True, text=True, **kwargs)
++
++
++def test_image_size_is_under_2gb():
++    size = int(docker("image", "inspect", "--format", "{{.Size}}", IMAGE, check=True).stdout.strip())
++    assert size < 2 * 1024 ** 3, f"image is {size / 1024 ** 3:.2f} GiB"
++
++
++def test_describe_offline_read_only_non_root():
++    out = docker("run", "--rm", *LOCKED, IMAGE, "describe", check=True).stdout
++    data = json.loads(out)
++    assert data["protocol"] == "contest.harness.workspace.v2" and data["sdk_version"] == "1.0.4"
++
++
++def test_runs_as_non_root_with_official_code_and_numpy():
++    probe = ("import os, numpy, baselines.model, zhixun_harness; "
++             "print(os.getuid(), numpy.__version__)")
++    out = docker("run", "--rm", *LOCKED, "--entrypoint", "python3", IMAGE, "-c", probe, check=True).stdout.split()
++    assert out == ["65534", "1.26.4"]
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_predict_with_official_checkpoint():
++    rows = [json.loads(line) for line in (PACKAGE / "public" / "validation.jsonl").read_text().splitlines()[:3]]
++    stdin = "".join(json.dumps({"task": "classification", "inputs": r["inputs"]}) + "\n" for r in rows)
++    result = docker("run", "--rm", "-i", *LOCKED, "-v", f"{PACKAGE / 'checkpoint.npz'}:/model/checkpoint.npz:ro",
++                    "-e", "CONTEST_ARTIFACT_PATH=/model/checkpoint.npz", IMAGE, "predict", input=stdin)
++    assert result.returncode == 0, result.stderr
++    lines = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
++    assert len(lines) == 3
++    for line in lines:
++        scores = [o["score"] for o in line["outputs"]]
++        assert len(scores) == 6 and scores.count(max(scores)) == 1
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_full_round_offline_read_only_non_root():
++    start = build_start(2)
++    start["task_contract"]["public_projection"] = {"train_path": "/data/train.jsonl",
++                                                    "validation_path": "/data/validation.jsonl"}
++    name = f"zh-round-{uuid.uuid4().hex[:8]}"
++    process = subprocess.Popen(
++        ["docker", "run", "--rm", "-i", "--name", name, *LOCKED,
++         "-v", f"{PACKAGE / 'public'}:/data:ro",
++         "-v", f"{PACKAGE / 'checkpoint.npz'}:/previous/checkpoint.npz:ro",
++         IMAGE, "train"],
++        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
++    host = Host(start)
++    host.serve(process)
++    process.wait(timeout=300)
++    if host.failure:
++        raise host.failure
++    assert process.returncode == 0, process.stderr.read()
++    entry = json.loads(host.uploaded("state")[0]["evidence/rounds.jsonl"].decode().splitlines()[-1])
++    assert entry["failure"] is None
++    assert entry["record"]["final_action"] == "promote"
++    promoted = host.uploaded("candidate")[0]["checkpoint.npz"]
++    # in the image the parent is mounted, so the fake candidate re-submits the real checkpoint
++    assert hashlib.sha256(promoted).hexdigest() == hashlib.sha256((PACKAGE / "checkpoint.npz").read_bytes()).hexdigest()
++
++
++def test_sigterm_stops_the_container_promptly():
++    name = f"zh-term-{uuid.uuid4().hex[:8]}"
++    process = subprocess.Popen(["docker", "run", "--rm", "-i", "--name", name, *LOCKED, IMAGE, "train"],
++                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++    deadline = time.monotonic() + 30
++    while docker("inspect", "-f", "{{.State.Running}}", name).stdout.strip() != "true":
++        assert time.monotonic() < deadline, "container did not start"
++        time.sleep(0.2)
++    time.sleep(1.0)                          # let python reach its stdin read
++    began = time.monotonic()
++    docker("kill", "--signal", "TERM", name, check=True)
++    code = process.wait(timeout=20)
++    assert time.monotonic() - began < 5, "SIGTERM was ignored (PID 1 without a handler)"
++    assert code == 143
+diff --git a/tests/test_official_predictor.py b/tests/test_official_predictor.py
+new file mode 100644
+index 0000000..791c814
+--- /dev/null
++++ b/tests/test_official_predictor.py
+@@ -0,0 +1,58 @@
++"""The real prediction entry: official MLP + SDK output rules."""
++
++import json
++import math
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++from zhixun_harness import official
++from zhixun_harness.official import OfficialPredictor, import_baselines
++
++ROOT = Path(__file__).resolve().parents[1]
++PACKAGE_A = ROOT / "cpu-a-guide-20261110-v1"
++
++
++@pytest.mark.skipif(not PACKAGE_A.is_dir(), reason="reference package is not present")
++def test_classification_matches_official_predict(monkeypatch):
++    monkeypatch.setenv("CONTEST_ARTIFACT_PATH", str(PACKAGE_A / "checkpoint.npz"))
++    row = json.loads((PACKAGE_A / "public" / "validation.jsonl").read_text(encoding="utf-8").splitlines()[0])
++    out = OfficialPredictor().predict(SimpleNamespace(task="classification", inputs=row["inputs"]), "/model")
++    baselines = import_baselines()
++    model = baselines.model.Model.load(PACKAGE_A / "checkpoint.npz")
++    expected = baselines.predict.predict(model, row["inputs"])["outputs"]
++    assert [o["label"] for o in out] == [e["label"] for e in expected]
++    assert all(abs(o["score"] - e["score"]) < 1e-12 for o, e in zip(out, expected))
++    assert len({o["label"] for o in out}) == len(out)
++
++
++class _FakeModel:
++    def __init__(self, task):
++        self.meta = {"task": task}
++
++
++def _patched(monkeypatch, task, outputs):
++    fake = SimpleNamespace(
++        model=SimpleNamespace(Model=SimpleNamespace(load=lambda path: _FakeModel(task))),
++        predict=SimpleNamespace(predict=lambda model, inputs: {"outputs": outputs}),
++    )
++    monkeypatch.setattr(official, "import_baselines", lambda: fake)
++
++
++def test_regression_is_clamped_to_non_negative(monkeypatch):
++    _patched(monkeypatch, "regression", {"value": -3.5})
++    assert OfficialPredictor().predict(SimpleNamespace(task="regression", inputs={}), "/model") == {"value": 0.0}
++
++
++def test_classification_ties_leave_exactly_one_maximum(monkeypatch):
++    _patched(monkeypatch, "classification", [{"label": "a", "score": 0.5}, {"label": "b", "score": 0.5}])
++    out = OfficialPredictor().predict(SimpleNamespace(task="classification", inputs={}), "/model")
++    scores = [o["score"] for o in out]
++    assert scores.count(max(scores)) == 1 and out[0]["score"] == 0.5 and 0 <= min(scores)
++
++
++def test_non_finite_output_is_an_error(monkeypatch):
++    _patched(monkeypatch, "regression", {"value": math.nan})
++    with pytest.raises(ValueError):
++        OfficialPredictor().predict(SimpleNamespace(task="regression", inputs={}), "/model")
+diff --git a/tests/test_round_protocol.py b/tests/test_round_protocol.py
+index e74318b..ad3e215 100644
+--- a/tests/test_round_protocol.py
++++ b/tests/test_round_protocol.py
+@@ -363,3 +363,61 @@ def test_member2_gets_new_rows_reference_and_model(tmp_path):
+     entry = _ledger(s2)[-1]
+     assert entry["new_rows"]["train"]["new"] == 20
+     assert entry["reference_metrics"]["activated_in_round"] == 2
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++@pytest.mark.parametrize("step", ["evaluate_current", "diagnose", "train_candidate"])
++def test_member_failure_keeps_parent_and_still_finishes(step, tmp_path):
++    host = run_train(build_start(2), tmp_path, submission="tests.failure_submission",
++                     extra_env={"ZH_FAIL_AT": step})
++    assert host.record is not None                          # the round was finished, not lost
++    assert host.record["selected_artifact_id"] == "parent-1"
++    assert host.record["model_call_ids"]                    # platform rule: at least one real call
++    entry = _ledger(host.uploaded("state")[0])[-1]
++    assert entry["record"]["final_action"] == "failed"
++    assert entry["failure"]["step"] == step and entry["failure"]["type"] == "Boom"
++    assert f"failed at {step}" in host.record["reason"]
++    assert host.candidate_requests == 0
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_training_is_skipped_when_wall_time_is_short(tmp_path):
++    start = build_start(2)
++    start["wall_seconds"] = 10                                # below the 30 s reserve
++    host = run_train(start, tmp_path)
++    entry = _ledger(host.uploaded("state")[0])[-1]
++    assert entry["skipped"]["reason"] == "time"
++    assert entry["record"]["final_action"] == "keep"
++    assert host.record["selected_artifact_id"] == "parent-1" and host.candidate_requests == 0
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_round_runs_with_network_blocked(tmp_path):
++    """Offline evaluation: any socket connection attempt fails the round."""
++    guard = tmp_path / "netguard"
++    guard.mkdir()
++    (guard / "sitecustomize.py").write_text(
++        "import socket\n"
++        "def _blocked(*a, **k):\n"
++        "    raise OSError('network access attempted during an offline round')\n"
++        "socket.socket.connect = _blocked\n"
++        "socket.create_connection = _blocked\n")
++    env = {"PYTHONPATH": f"{guard}{os.pathsep}{ROOT}"}
++    host = run_train(build_start(2), tmp_path / "run", extra_env=env)
++    entry = _ledger(host.uploaded("state")[0])[-1]
++    assert entry["failure"] is None and entry["record"]["final_action"] == "promote"
++
++
++def test_sigterm_exits_promptly(tmp_path):
++    """contest_submission installs a SIGTERM handler (PID 1 in a container ignores it otherwise)."""
++    import signal
++    import time
++    env = dict(os.environ, PYTHONPATH=str(ROOT))
++    process = subprocess.Popen(
++        [sys.executable, "-c", "import contest_submission, time; print('ready', flush=True); time.sleep(60)"],
++        cwd=str(tmp_path), env=env, stdout=subprocess.PIPE, text=True)
++    assert process.stdout.readline().strip() == "ready"
++    began = time.monotonic()
++    process.send_signal(signal.SIGTERM)
++    assert process.wait(timeout=10) == 128 + signal.SIGTERM
++    assert time.monotonic() - began < 5
+diff --git a/tests/test_vendor_baselines.py b/tests/test_vendor_baselines.py
+new file mode 100644
+index 0000000..ce0823d
+--- /dev/null
++++ b/tests/test_vendor_baselines.py
+@@ -0,0 +1,21 @@
++"""vendor/baselines must stay identical to the official packages' code."""
++
++from pathlib import Path
++
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++VENDOR = ROOT / "vendor" / "baselines"
++SHARED = ["__init__.py", "model.py", "data.py", "predict.py", "requirements.txt",
++          "configs/A.json", "configs/C.json"]
++B_ONLY = ["train.py", "configs/B.json"]          # B package is a superset (B RUL in minutes)
++
++
++@pytest.mark.parametrize("package", ["cpu-a-guide-20261110-v1", "cpu-b-rul-20261110-v1", "cpu-c-guide-20261110-v1"])
++def test_vendor_matches_package(package):
++    source = ROOT / package / "baselines"
++    if not source.is_dir():
++        pytest.skip(f"{package} is not present")
++    files = SHARED + (B_ONLY if package.startswith("cpu-b") else [])
++    for name in files:
++        assert (VENDOR / name).read_bytes() == (source / name).read_bytes(), name
+diff --git a/vendor/README.md b/vendor/README.md
+new file mode 100644
+index 0000000..4b9f26b
+--- /dev/null
++++ b/vendor/README.md
+@@ -0,0 +1,23 @@
++# 官方基线代码（vendored）
++
++`vendor/baselines/` 是官方训练包里 `baselines/` 的运行所需部分，原样复制，**不要修改**。
++镜像构建时复制到 `/app/baselines`，训练（成员 4）和预测（`OfficialPredictor`）都从这里
++`import baselines`。
++
++来源：`cpu-b-rul-20261110-v1/baselines/`。三个训练包里 `model.py`、`data.py`、`predict.py`
++完全相同；`train.py` 和 `configs/B.json` 以 B 包为准（B 包的版本是 A、C 包的超集，加入了 B
++任务以分钟为单位的 RUL 规则）。没有复制 `tests/`、`docs/` 和数据。
++
++`tests/test_vendor_baselines.py` 会核对这里的文件与仓库中官方包的对应文件一致。
++
++| 文件 | SHA-256 |
++| --- | --- |
++| `baselines/__init__.py` | `3363d6112a78e5b4…` |
++| `baselines/configs/A.json` | `a358949911cfcb38…` |
++| `baselines/configs/B.json` | `ecbee0f2dd0a6ec9…` |
++| `baselines/configs/C.json` | `bbdfc7cac9cea81f…` |
++| `baselines/data.py` | `6099e312829ac3aa…` |
++| `baselines/model.py` | `325026d80747eb36…` |
++| `baselines/predict.py` | `80e6787cd862dfef…` |
++| `baselines/requirements.txt` | `e77e7045d01a9431…` |
++| `baselines/train.py` | `6257f0b13f1f0614…` |
+diff --git a/vendor/baselines/__init__.py b/vendor/baselines/__init__.py
+new file mode 100644
+index 0000000..a877487
+--- /dev/null
++++ b/vendor/baselines/__init__.py
+@@ -0,0 +1 @@
++"""CPU reference industrial models with resumable, non-pickle checkpoints."""
+diff --git a/vendor/baselines/configs/A.json b/vendor/baselines/configs/A.json
+new file mode 100644
+index 0000000..c3842a0
+--- /dev/null
++++ b/vendor/baselines/configs/A.json
+@@ -0,0 +1,10 @@
++{
++  "profile": "A",
++  "task": "classification",
++  "classes": ["Ethanol", "Ethylene", "Ammonia", "Acetaldehyde", "Acetone", "Toluene"],
++  "hidden": 32,
++  "seed": 42,
++  "learning_rate": 0.003,
++  "batch_size": 128,
++  "epochs": 20
++}
+diff --git a/vendor/baselines/configs/B.json b/vendor/baselines/configs/B.json
+new file mode 100644
+index 0000000..7dc830a
+--- /dev/null
++++ b/vendor/baselines/configs/B.json
+@@ -0,0 +1,11 @@
++{
++  "profile": "B",
++  "task": "regression",
++  "target_unit": "minutes",
++  "classes": [],
++  "hidden": 24,
++  "seed": 42,
++  "learning_rate": 0.003,
++  "batch_size": 128,
++  "epochs": 15
++}
+diff --git a/vendor/baselines/configs/C.json b/vendor/baselines/configs/C.json
+new file mode 100644
+index 0000000..f13c1a9
+--- /dev/null
++++ b/vendor/baselines/configs/C.json
+@@ -0,0 +1,10 @@
++{
++  "profile": "C",
++  "task": "regression",
++  "classes": [],
++  "hidden": 32,
++  "seed": 42,
++  "learning_rate": 0.002,
++  "batch_size": 256,
++  "epochs": 15
++}
+diff --git a/vendor/baselines/data.py b/vendor/baselines/data.py
+new file mode 100644
+index 0000000..0ba006c
+--- /dev/null
++++ b/vendor/baselines/data.py
+@@ -0,0 +1,95 @@
++"""Read only explicitly supplied public training/validation data."""
++import hashlib
++import json
++import math
++from pathlib import Path
++import re
++
++import numpy as np
++
++MAX_BYTES = 128 * 1024 * 1024
++FORBIDDEN_INPUTS = {"truerul", "normalizedrul", "remainingusefullife", "rul", "totalsnapshots"}
++
++
++def sha256(raw):
++    return "sha256:" + hashlib.sha256(raw).hexdigest()
++
++
++def unique_object(pairs):
++    result = {}
++    for key, value in pairs:
++        if key in result:
++            raise ValueError("duplicate JSON key")
++        result[key] = value
++    return result
++
++
++def json_value(raw):
++    def reject(_):
++        raise ValueError("nonfinite JSON number")
++    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject)
++
++
++def flatten(inputs):
++    paths, values = [], []
++    def visit(value, path, depth):
++        if depth > 16:
++            raise ValueError("input nesting exceeds limit")
++        if isinstance(value, dict):
++            for key in sorted(value):
++                if not isinstance(key, str) or re.sub(r"[^a-z0-9]", "", key.lower()) in FORBIDDEN_INPUTS:
++                    raise ValueError("target-derived input field is not allowed")
++                visit(value[key], path + [("key", key)], depth + 1)
++        elif isinstance(value, list):
++            for index, child in enumerate(value):
++                visit(child, path + [("index", index)], depth + 1)
++        elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
++            paths.append(json.dumps(path, ensure_ascii=False, separators=(",", ":")))
++            values.append(float(value))
++        else:
++            raise ValueError("model inputs must contain finite numeric features only")
++    visit(inputs, [], 0)
++    if not values or len(values) > 4096:
++        raise ValueError("expected 1..4096 numeric features")
++    return paths, values
++
++
++def read_dataset(path, task, classes=None, expected_paths=None):
++    path = Path(path)
++    if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_BYTES:
++        raise ValueError("dataset must be a regular JSONL file no larger than 128 MiB")
++    raw = path.read_bytes()
++    ids, features, targets = [], [], []
++    seen = set()
++    paths = expected_paths
++    for number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
++        if not line.strip():
++            continue
++        row = json_value(line)
++        if not isinstance(row, dict) or not {"id", "inputs", "answer"} <= set(row):
++            raise ValueError(f"line {number}: id, inputs and answer are required")
++        identity = row["id"]
++        if not isinstance(identity, str) or not identity or identity in seen:
++            raise ValueError(f"line {number}: sample IDs must be nonempty and unique")
++        current_paths, values = flatten(row["inputs"])
++        if paths is None:
++            paths = current_paths
++        if current_paths != paths:
++            raise ValueError(f"line {number}: feature schema changed")
++        answer = row["answer"]
++        if task == "classification":
++            if not isinstance(answer, str) or not classes or answer not in classes:
++                raise ValueError(f"line {number}: label is outside the configured class list")
++            target = classes.index(answer)
++        elif task == "regression":
++            if isinstance(answer, bool) or not isinstance(answer, (float, int)) or not math.isfinite(answer) or answer < 0:
++                raise ValueError(f"line {number}: RUL must be a finite nonnegative number")
++            target = float(answer)
++        else:
++            raise ValueError("unsupported task")
++        ids.append(identity); seen.add(identity); features.append(values); targets.append(target)
++    if not ids:
++        raise ValueError("dataset is empty")
++    return {"ids": ids, "x": np.asarray(features, dtype=np.float64),
++            "y": np.asarray(targets, dtype=np.int64 if task == "classification" else np.float64),
++            "paths": paths, "sha256": sha256(raw)}
+diff --git a/vendor/baselines/model.py b/vendor/baselines/model.py
+new file mode 100644
+index 0000000..f1f0c73
+--- /dev/null
++++ b/vendor/baselines/model.py
+@@ -0,0 +1,200 @@
++"""Small NumPy MLP + Adam. Checkpoints preserve every state needed to resume."""
++import hashlib
++import io
++import json
++import math
++import os
++from pathlib import Path
++import zipfile
++
++_THREADS = int(os.environ.get("BASELINE_CPU_THREADS", "1"))
++if not 1 <= _THREADS <= 8:
++    raise ValueError("BASELINE_CPU_THREADS must be between 1 and 8")
++for _name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
++    os.environ[_name] = str(_THREADS)
++import numpy as np
++
++PARAMETERS = ("w1", "b1", "w2", "b2")
++FORMAT = "contest.cpu-mlp.v1"
++MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
++
++
++class Model:
++    def __init__(self, task, paths, classes, x, y, *, hidden=32, seed=42, learning_rate=.003, batch_size=128):
++        if task not in ("classification", "regression") or not 1 <= hidden <= 128:
++            raise ValueError("invalid model configuration")
++        if x.ndim != 2 or x.shape[1] != len(paths):
++            raise ValueError("feature schema mismatch")
++        output = len(classes) if task == "classification" else 1
++        if task == "classification" and (len(classes) < 2 or len(set(classes)) != len(classes)):
++            raise ValueError("classification needs distinct classes")
++        count = x.shape[1] * hidden + hidden + hidden * output + output
++        if count >= 100000:
++            raise ValueError("reference baseline must have fewer than 100,000 parameters")
++        rng = np.random.default_rng(seed)
++        self.params = {"w1": rng.normal(0, math.sqrt(1 / x.shape[1]), (x.shape[1], hidden)),
++                       "b1": np.zeros(hidden), "w2": rng.normal(0, math.sqrt(1 / hidden), (hidden, output)),
++                       "b2": np.zeros(output)}
++        self.first = {key: np.zeros_like(value) for key, value in self.params.items()}
++        self.second = {key: np.zeros_like(value) for key, value in self.params.items()}
++        self.mean = x.mean(axis=0)
++        self.scale = x.std(axis=0)
++        self.scale[self.scale < 1e-12] = 1
++        self.meta = {"format": FORMAT, "device": "cpu", "task": task, "paths": paths,
++                     "classes": list(classes), "hidden": hidden, "seed": seed, "epochs": 0, "steps": 0,
++                     "learning_rate": learning_rate, "batch_size": batch_size, "parameter_count": count,
++                     "target_mean": float(y.mean()) if task == "regression" else 0.0,
++                     "target_scale": max(float(y.std()), 1.0) if task == "regression" else 1.0}
++        self.validate()
++
++    def validate(self):
++        m = self.meta
++        if m.get("format") != FORMAT or m.get("device") != "cpu" or m.get("task") not in ("classification", "regression"):
++            raise ValueError("unsupported checkpoint")
++        for name in ("seed", "epochs", "steps", "hidden", "batch_size", "parameter_count"):
++            if type(m.get(name)) is not int or m[name] < 0:
++                raise ValueError("invalid checkpoint integer")
++        if not 1 <= m["hidden"] <= 128 or not 1 <= m["batch_size"] <= 65536 or not 0 < m["parameter_count"] < 100000:
++            raise ValueError("invalid checkpoint architecture")
++        if not 0 <= m["seed"] < 2**32:
++            raise ValueError("seed must fit an unsigned 32-bit integer")
++        if not isinstance(m.get("paths"), list) or not 1 <= len(m["paths"]) <= 4096 or any(not isinstance(p, str) for p in m["paths"]) or len(set(m["paths"])) != len(m["paths"]):
++            raise ValueError("invalid checkpoint feature schema")
++        classes = m.get("classes")
++        if not isinstance(classes, list) or any(not isinstance(c, str) or not c for c in classes) or len(set(classes)) != len(classes):
++            raise ValueError("invalid checkpoint classes")
++        if (m["task"] == "classification" and len(classes) < 2) or (m["task"] == "regression" and classes):
++            raise ValueError("invalid checkpoint classes")
++        for name in ("learning_rate", "target_mean", "target_scale"):
++            if isinstance(m.get(name), bool) or not isinstance(m.get(name), (float, int)) or not math.isfinite(m[name]):
++                raise ValueError("invalid checkpoint numeric state")
++        if not 0 < m["learning_rate"] <= 1 or m["target_scale"] <= 0:
++            raise ValueError("invalid optimizer/scaler state")
++        input_size, hidden = len(m["paths"]), m["hidden"]
++        output = len(classes) if m["task"] == "classification" else 1
++        shapes = {"w1": (input_size, hidden), "b1": (hidden,), "w2": (hidden, output), "b2": (output,)}
++        for group in (self.params, self.first, self.second):
++            if set(group) != set(PARAMETERS):
++                raise ValueError("checkpoint tensors missing")
++            for name, shape in shapes.items():
++                if group[name].shape != shape or group[name].dtype != np.dtype("float64") or not np.all(np.isfinite(group[name])):
++                    raise ValueError("checkpoint tensor shape or values invalid")
++        if sum(value.size for value in self.params.values()) != m["parameter_count"]:
++            raise ValueError("checkpoint parameter count mismatch")
++        if self.mean.dtype != np.dtype("float64") or self.scale.dtype != np.dtype("float64") or self.mean.shape != (input_size,) or self.scale.shape != (input_size,) or not np.all(np.isfinite(self.mean)) or not np.all(np.isfinite(self.scale)) or np.any(self.scale <= 0):
++            raise ValueError("checkpoint normalization invalid")
++        if any(np.any(value < 0) for value in self.second.values()):
++            raise ValueError("invalid Adam second moment")
++
++    def normalized(self, x):
++        if x.ndim != 2 or x.shape[1] != len(self.meta["paths"]) or not np.all(np.isfinite(x)):
++            raise ValueError("invalid feature matrix")
++        return np.clip((x - self.mean) / self.scale, -10, 10)
++
++    def forward(self, x):
++        hidden = np.tanh(x @ self.params["w1"] + self.params["b1"])
++        return hidden, hidden @ self.params["w2"] + self.params["b2"]
++
++    def fit(self, x, y, epochs):
++        if type(epochs) is not int or not 1 <= epochs <= 10000:
++            raise ValueError("epochs must be between 1 and 10000")
++        x = self.normalized(x)
++        if y.shape != (len(x),) or not len(x):
++            raise ValueError("target shape mismatch")
++        if self.meta["task"] == "regression":
++            target = (y - self.meta["target_mean"]) / self.meta["target_scale"]
++        else:
++            if np.any(y < 0) or np.any(y >= len(self.meta["classes"])):
++                raise ValueError("unknown class")
++            target = y
++        epoch_losses = []
++        for _ in range(epochs):
++            # Epoch-indexed shuffling makes split/resumed execution reproduce a continuous run.
++            rng = np.random.default_rng(np.random.SeedSequence([self.meta["seed"], self.meta["epochs"]]))
++            order = rng.permutation(len(x))
++            loss_sum = 0.0
++            for start in range(0, len(order), self.meta["batch_size"]):
++                indices = order[start:start + self.meta["batch_size"]]
++                batch, expected = x[indices], target[indices]
++                hidden, logits = self.forward(batch)
++                if self.meta["task"] == "classification":
++                    logits -= logits.max(axis=1, keepdims=True)
++                    probabilities = np.exp(logits)
++                    probabilities /= probabilities.sum(axis=1, keepdims=True)
++                    loss_sum -= float(np.log(np.maximum(probabilities[np.arange(len(indices)), expected], 1e-300)).sum())
++                    delta = probabilities
++                    delta[np.arange(len(indices)), expected] -= 1
++                    delta /= len(indices)
++                else:
++                    error = logits[:, 0] - expected
++                    loss_sum += float(np.sum(error ** 2))
++                    delta = (2 * error / len(indices))[:, None]
++                gradients = {"w2": hidden.T @ delta, "b2": delta.sum(axis=0)}
++                hidden_delta = (delta @ self.params["w2"].T) * (1 - hidden ** 2)
++                gradients.update(w1=batch.T @ hidden_delta, b1=hidden_delta.sum(axis=0))
++                norm = math.sqrt(sum(float(np.sum(g * g)) for g in gradients.values()))
++                if not math.isfinite(norm):
++                    raise ValueError("nonfinite gradient")
++                self.meta["steps"] += 1
++                for name, gradient in gradients.items():
++                    gradient *= min(1.0, 5.0 / max(norm, 1e-12))
++                    self.first[name] = .9 * self.first[name] + .1 * gradient
++                    self.second[name] = .999 * self.second[name] + .001 * gradient ** 2
++                    first = self.first[name] / (1 - .9 ** self.meta["steps"])
++                    second = self.second[name] / (1 - .999 ** self.meta["steps"])
++                    self.params[name] -= self.meta["learning_rate"] * first / (np.sqrt(second) + 1e-8)
++                if not all(np.all(np.isfinite(p)) for p in self.params.values()):
++                    raise ValueError("nonfinite model state")
++            self.meta["epochs"] += 1
++            epoch_losses.append(loss_sum / len(x))
++        self.validate()
++        return epoch_losses
++
++    def predict(self, x):
++        _, logits = self.forward(self.normalized(x))
++        if self.meta["task"] == "classification":
++            logits -= logits.max(axis=1, keepdims=True)
++            result = np.exp(logits)
++            return result / result.sum(axis=1, keepdims=True)
++        return np.maximum(0, logits[:, 0] * self.meta["target_scale"] + self.meta["target_mean"])
++
++    def save(self, path):
++        self.validate()
++        arrays = {**self.params, **{"adam_first_" + k: v for k, v in self.first.items()},
++                  **{"adam_second_" + k: v for k, v in self.second.items()}, "mean": self.mean, "scale": self.scale,
++                  "metadata": np.array(json.dumps(self.meta, sort_keys=True, separators=(",", ":"), allow_nan=False))}
++        # Fixed ZIP metadata avoids changing the identity solely because of wall-clock time.
++        with Path(path).open("xb") as stream, zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
++            for name in sorted(arrays):
++                buffer = io.BytesIO()
++                np.lib.format.write_array(buffer, arrays[name], allow_pickle=False)
++                info = zipfile.ZipInfo(name + ".npy", date_time=(1980, 1, 1, 0, 0, 0))
++                info.external_attr = 0o600 << 16
++                archive.writestr(info, buffer.getvalue())
++
++    @classmethod
++    def load(cls, path):
++        path = Path(path)
++        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_CHECKPOINT_BYTES:
++            raise ValueError("checkpoint must be a regular file no larger than 16 MiB")
++        expected = {*PARAMETERS, *("adam_first_" + k for k in PARAMETERS), *("adam_second_" + k for k in PARAMETERS), "mean", "scale", "metadata"}
++        with zipfile.ZipFile(path) as archive:
++            names = [entry.filename for entry in archive.infolist()]
++            if len(names) != len(expected) or set(names) != {name + ".npy" for name in expected} or sum(e.file_size for e in archive.infolist()) > MAX_CHECKPOINT_BYTES:
++                raise ValueError("invalid checkpoint archive")
++        with np.load(path, allow_pickle=False) as arrays:
++            model = cls.__new__(cls)
++            metadata = arrays["metadata"]
++            if metadata.ndim != 0 or metadata.dtype.kind != "U":
++                raise ValueError("invalid checkpoint metadata")
++            model.meta = json.loads(str(metadata))
++            model.params = {k: arrays[k].copy() for k in PARAMETERS}
++            model.first = {k: arrays["adam_first_" + k].copy() for k in PARAMETERS}
++            model.second = {k: arrays["adam_second_" + k].copy() for k in PARAMETERS}
++            model.mean, model.scale = arrays["mean"].copy(), arrays["scale"].copy()
++        model.validate()
++        return model
++
++
++def checkpoint_digest(path):
++    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+diff --git a/vendor/baselines/predict.py b/vendor/baselines/predict.py
+new file mode 100644
+index 0000000..be90f87
+--- /dev/null
++++ b/vendor/baselines/predict.py
+@@ -0,0 +1,42 @@
++"""JSONL prediction adapter. Reads inputs, never labels; no model execution hooks."""
++import argparse
++import json
++import sys
++
++try:
++    from .model import Model
++    from .data import flatten, json_value
++except ImportError:
++    from model import Model
++    from data import flatten, json_value
++import numpy as np
++
++
++def predict(model, inputs):
++    paths, values = flatten(inputs)
++    if paths != model.meta["paths"]:
++        raise ValueError("prediction feature schema differs from checkpoint")
++    output = model.predict(np.asarray([values], dtype=np.float64))[0]
++    if model.meta["task"] == "regression":
++        return {"outputs": {"value": float(output)}}
++    return {"outputs": [{"label": label, "score": float(score)} for label, score in zip(model.meta["classes"], output)]}
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--checkpoint", required=True)
++    args = parser.parse_args()
++    model = Model.load(args.checkpoint)
++    for line in sys.stdin:
++        if not line.strip():
++            continue
++        request = json_value(line)
++        if not isinstance(request, dict) or set(request) - {"task", "inputs"} or "inputs" not in request:
++            raise ValueError("prediction request requires only task and inputs")
++        if request.get("task", model.meta["task"]) != model.meta["task"]:
++            raise ValueError("prediction task mismatch")
++        print(json.dumps(predict(model, request["inputs"]), allow_nan=False), flush=True)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/vendor/baselines/requirements.txt b/vendor/baselines/requirements.txt
+new file mode 100644
+index 0000000..2c04913
+--- /dev/null
++++ b/vendor/baselines/requirements.txt
+@@ -0,0 +1 @@
++numpy==1.26.4
+diff --git a/vendor/baselines/train.py b/vendor/baselines/train.py
+new file mode 100644
+index 0000000..cd7beab
+--- /dev/null
++++ b/vendor/baselines/train.py
+@@ -0,0 +1,166 @@
++"""Train or continue a CPU baseline from public train/validation JSONL only."""
++import argparse
++from datetime import datetime, timezone
++import json
++import os
++import platform
++from pathlib import Path
++import tempfile
++import time
++
++try:
++    from .model import Model, checkpoint_digest, _THREADS
++    from .data import read_dataset, sha256
++except ImportError:
++    from model import Model, checkpoint_digest, _THREADS
++    from data import read_dataset, sha256
++import numpy as np
++
++ROOT = Path(__file__).resolve().parent
++
++
++def metrics(model, data):
++    predicted = model.predict(data["x"])
++    expected = data["y"]
++    if model.meta["task"] == "classification":
++        labels = predicted.argmax(axis=1)
++        observed = sorted(set(expected.tolist()) | set(labels.tolist()))
++        f1 = [2 * np.sum((labels == label) & (expected == label)) /
++              (np.sum(labels == label) + np.sum(expected == label)) for label in observed]
++        result = {"accuracy": float(np.mean(labels == expected)), "macro_f1": float(np.mean(f1))}
++        if "SevereFault" in model.meta["classes"]:
++            severe = model.meta["classes"].index("SevereFault")
++            count = int(np.sum(expected == severe))
++            result["severe_miss_rate"] = float(np.sum((expected == severe) & (labels != severe)) / count) if count else None
++        return result
++    error = predicted - expected
++    return {"mae": float(np.mean(np.abs(error))), "rmse": float(np.sqrt(np.mean(error ** 2)))}
++
++
++def train_run(profile, train_path, validation_path, output, *, resume=None, epochs=None,
++              learning_rate=None, batch_size=None, seed=None, stage_id="baseline", label_provenance=None):
++    output = Path(output)
++    if output.exists() or output.is_symlink():
++        raise ValueError("output must be a new directory; previous rounds are never overwritten")
++    config_path = Path(profile) if str(profile).endswith(".json") else ROOT / "configs" / (str(profile) + ".json")
++    config_raw = config_path.read_bytes()
++    config = json.loads(config_raw)
++    if config.get("profile") not in ("A", "B", "C") or config.get("task") not in ("classification", "regression"):
++        raise ValueError("unsupported baseline profile")
++    if not isinstance(stage_id, str) or not stage_id.strip() or len(stage_id) > 128:
++        raise ValueError("stage ID must be nonempty and bounded")
++    provenance = None
++    bearing_rul = config["profile"] == "B" and config["task"] == "regression"
++    if bearing_rul and config.get("target_unit") != "minutes":
++        raise ValueError("B RUL requires target_unit=minutes")
++    if config["profile"] == "B" and config["task"] == "classification":
++        if label_provenance is None:
++            raise ValueError("B requires explicit label provenance; do not silently derive official health labels from RUL")
++        raw = Path(label_provenance).read_bytes()
++        declared = json.loads(raw)
++        if not isinstance(declared, dict) or declared.get("status") not in ("draft", "approved") or not isinstance(declared.get("method"), str) or not declared["method"].strip():
++            raise ValueError("label provenance requires status=draft|approved and a nonempty method")
++        provenance = {"sha256": sha256(raw), "declared_status": declared["status"], "method": declared["method"]}
++    classes = config.get("classes", [])
++    train = read_dataset(train_path, config["task"], classes)
++    validation = read_dataset(validation_path, config["task"], classes, train["paths"])
++    if set(train["ids"]) & set(validation["ids"]):
++        raise ValueError("training and validation sample IDs overlap")
++    parent = checkpoint_digest(resume) if resume else None
++    model = Model.load(resume) if resume else Model(config["task"], train["paths"], classes,
++        train["x"], train["y"], hidden=config["hidden"], seed=config["seed"] if seed is None else seed,
++        learning_rate=config["learning_rate"], batch_size=config["batch_size"])
++    if (model.meta["task"] != config["task"] or model.meta["paths"] != train["paths"] or model.meta["classes"] != classes
++            or (resume and model.meta.get("profile") != config["profile"])):
++        raise ValueError("checkpoint task, profile, feature schema or classes do not match")
++    if bearing_rul and resume and model.meta.get("target_unit") != "minutes":
++        raise ValueError("B RUL checkpoint must use minutes")
++    if resume and seed is not None and seed != model.meta["seed"]:
++        raise ValueError("resume must preserve the checkpoint's random seed")
++    if resume and config["hidden"] != model.meta["hidden"]:
++        raise ValueError("resume hidden width must match checkpoint; changing the profile does not migrate weights")
++    if resume and config["seed"] != model.meta["seed"]:
++        raise ValueError("resume profile must preserve the checkpoint's random seed")
++    model.meta["profile"] = config["profile"]
++    if bearing_rul:
++        model.meta["target_unit"] = "minutes"
++    if learning_rate is not None:
++        model.meta["learning_rate"] = learning_rate
++    if batch_size is not None:
++        model.meta["batch_size"] = batch_size
++    model.validate()
++    count = config["epochs"] if epochs is None else epochs
++    if type(count) is not int or not 1 <= count <= 10000:
++        raise ValueError("epochs must be in 1..10000")
++    initial_steps, initial_epochs = model.meta["steps"], model.meta["epochs"]
++    validation_before = metrics(model, validation)
++    started = time.monotonic()
++    records = []
++    for _ in range(count):
++        loss = model.fit(train["x"], train["y"], 1)[0]
++        records.append({"epoch": model.meta["epochs"], "step": model.meta["steps"], "loss": loss,
++                        "validation": metrics(model, validation)})
++    duration = time.monotonic() - started
++    if not records:
++        raise ValueError("at least one training epoch is required")
++    output.parent.mkdir(parents=True, exist_ok=True)
++    with tempfile.TemporaryDirectory(prefix=".baseline-", dir=output.parent) as temporary:
++        staging = Path(temporary) / "result"
++        staging.mkdir(mode=0o700)
++        checkpoint = staging / "checkpoint.npz"
++        model.save(checkpoint)
++        report = {"format": "contest.cpu-baseline-report.v1", "profile": config["profile"], "task": config["task"],
++                  "purpose": "development_reference", "official_scoring_ready": False, "device": "cpu", "cpu_threads_requested": _THREADS,
++                  "numpy_version": np.__version__, "python_version": platform.python_version(), "machine": platform.machine(), "stage_id": stage_id, "seed": model.meta["seed"],
++                  "parameter_count": model.meta["parameter_count"], "input_features": len(model.meta["paths"]),
++                  "train_rows": len(train["ids"]), "validation_rows": len(validation["ids"]),
++                  "train_sha256": train["sha256"], "validation_sha256": validation["sha256"],
++                  "profile_sha256": sha256(config_raw), "parent_checkpoint_sha256": parent,
++                  "checkpoint_sha256": checkpoint_digest(checkpoint), "initial_steps": initial_steps,
++                  "initial_epochs": initial_epochs, "final_steps": model.meta["steps"], "final_epochs": model.meta["epochs"],
++                  "training_seconds": duration, "learning_rate": model.meta["learning_rate"], "batch_size": model.meta["batch_size"],
++                  "validation_before": validation_before, "validation_after": records[-1]["validation"],
++                  "configuration": {"hidden": model.meta["hidden"], "activation": "tanh", "optimizer": "Adam",
++                      "adam_beta1": .9, "adam_beta2": .999, "adam_epsilon": 1e-8, "gradient_clip_norm": 5.0,
++                      "feature_clip": [-10.0, 10.0], "normalization": "initial_training_mean_std",
++                      "learning_rate": model.meta["learning_rate"], "batch_size": model.meta["batch_size"],
++                      "requested_epochs": count, "classes": model.meta["classes"]},
++                  "source_sha256": {name: sha256((ROOT / name).read_bytes()) for name in ("model.py", "data.py", "train.py", "predict.py")},
++                  "label_provenance": provenance, "created_at": datetime.now(timezone.utc).isoformat()}
++        if bearing_rul:
++            report.update(target_unit="minutes", target_origin="remaining_time_from_lifecycle",
++                target_definition="(last_snapshot - current_snapshot) * 1 minute; last observed snapshot has RUL 0")
++        (staging / "training.json").write_text(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2) + "\n")
++        with (staging / "history.jsonl").open("w") as stream:
++            for record in records:
++                stream.write(json.dumps({"stage_id": stage_id, "seed": model.meta["seed"], **record}, allow_nan=False) + "\n")
++        os.replace(staging, output)
++    return report
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--profile", required=True, help="A, B, C or explicit profile JSON")
++    parser.add_argument("--train", required=True)
++    parser.add_argument("--validation", required=True)
++    parser.add_argument("--output", required=True)
++    continuation = parser.add_mutually_exclusive_group()
++    continuation.add_argument("--resume", help="Previous round checkpoint; preserve weights, Adam, normalization and epoch")
++    continuation.add_argument("--from-baseline", help="Official/reference starting checkpoint; identical continuation semantics")
++    parser.add_argument("--epochs", type=int)
++    parser.add_argument("--learning-rate", type=float)
++    parser.add_argument("--batch-size", type=int)
++    parser.add_argument("--seed", type=int)
++    parser.add_argument("--stage-id", default="baseline")
++    parser.add_argument("--label-provenance", help="Required only for historical B classification profiles: JSON with status and method")
++    args = parser.parse_args()
++    if args.epochs is not None and not 1 <= args.epochs <= 10000:
++        parser.error("epochs must be in 1..10000")
++    report = train_run(args.profile, args.train, args.validation, args.output, resume=args.resume or args.from_baseline,
++        epochs=args.epochs, learning_rate=args.learning_rate, batch_size=args.batch_size, seed=args.seed,
++        stage_id=args.stage_id, label_provenance=args.label_provenance)
++    print(json.dumps(report, ensure_ascii=False, allow_nan=False))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/zhixun_harness/assembly.py b/zhixun_harness/assembly.py
+new file mode 100644
+index 0000000..3b9237b
+--- /dev/null
++++ b/zhixun_harness/assembly.py
+@@ -0,0 +1,120 @@
++"""Build the components of a round from the harness config.
++
++``configs/harness.json`` decides who does what::
++
++    "pipeline": "fakes"                       # all placeholders (default)
++
++    "pipeline": {                             # members plug in their own classes
++        "diagnose":            "member2.drift:DriftDiagnoser",
++        "decide":              "member3.decide:LLMDecider",
++        "train_candidate":     "member4.train:Trainer",
++        "evaluate_and_commit": "member5.evaluate:Gatekeeper",
++        "evaluator":           "member5.evaluate:Evaluator"
++    },
++    "predictor": "official"                   # "official" | "fake" | "module:Class"
++
++Each class is created with no arguments.  Roles that are not listed fall back to
++the placeholder.  Everything a member needs at run time (model gateway, gate,
++state slot, current model, deadline …) arrives through ``bind_round(context)``.
++
++The official path reads the config from ``$CONTEST_CONFIG`` if set, otherwise
++``/app/configs/harness.json`` (in the image) or ``configs/harness.json`` (checkout).
++"""
++
++from __future__ import annotations
++
++import importlib
++import os
++from pathlib import Path
++
++from .config import PIPELINE_ROLES, HarnessConfig, load_config
++from .errors import ConfigError
++from .fakes import FakeEvaluator, FakePipeline, FakePredictor
++from .official import OfficialPredictor
++
++CONFIG_ENV = "CONTEST_CONFIG"
++_DEFAULT_CONFIGS = (Path("/app/configs/harness.json"),
++                    Path(__file__).resolve().parents[1] / "configs" / "harness.json")
++
++
++def runtime_config() -> HarnessConfig:
++    explicit = os.environ.get(CONFIG_ENV)
++    if explicit:
++        return load_config(explicit)
++    for candidate in _DEFAULT_CONFIGS:
++        if candidate.is_file():
++            return load_config(candidate)
++    return HarnessConfig()
++
++
++def load_object(spec: str):
++    module_name, _, class_name = spec.partition(":")
++    try:
++        module = importlib.import_module(module_name)
++        factory = getattr(module, class_name)
++    except (ImportError, AttributeError) as exc:
++        raise ConfigError(f"cannot load {spec!r}: {exc}") from exc
++    return factory()
++
++
++class ComposedPipeline:
++    """Route each Pipeline method to the member that owns it."""
++
++    def __init__(self, parts: dict, fallback):
++        self.parts = dict(parts)
++        self.fallback = fallback
++
++    def _part(self, role):
++        return self.parts.get(role, self.fallback)
++
++    def bind_round(self, context):
++        seen = []
++        for part in [*self.parts.values(), self.fallback]:
++            if any(part is other for other in seen):
++                continue
++            seen.append(part)
++            hook = getattr(part, "bind_round", None)
++            if callable(hook):
++                hook(context)
++
++    def diagnose(self, bundle, current_eval, budget):
++        return self._part("diagnose").diagnose(bundle, current_eval, budget)
++
++    def decide(self, diagnosis, history, budget):
++        return self._part("decide").decide(diagnosis, history, budget)
++
++    def train_candidate(self, bundle, decision, active, budget):
++        return self._part("train_candidate").train_candidate(bundle, decision, active, budget)
++
++    def evaluate_and_commit(self, bundle, candidate, active, gate, eval_bundle=None):
++        return self._part("evaluate_and_commit").evaluate_and_commit(
++            bundle, candidate, active, gate, eval_bundle=eval_bundle)
++
++
++def build_pipeline(config: HarnessConfig, gateway):
++    """Return ``(pipeline, evaluator)`` for one round."""
++    fallback = FakePipeline(gateway, config.gate)
++    if config.pipeline == "fakes":
++        return fallback, FakeEvaluator()
++    cache: dict[str, object] = {}
++
++    def make(spec):                       # one instance per class, shared across its roles
++        if spec not in cache:
++            cache[spec] = load_object(spec)
++        return cache[spec]
++
++    parts = {role: make(spec) for role, spec in config.pipeline.items() if role != "evaluator"}
++    evaluator = make(config.pipeline["evaluator"]) if "evaluator" in config.pipeline else FakeEvaluator()
++    return ComposedPipeline(parts, fallback), evaluator
++
++
++def build_predictor(config: HarnessConfig):
++    if config.predictor == "official":
++        return OfficialPredictor()
++    if config.predictor == "fake":
++        return FakePredictor()
++    return load_object(config.predictor)
++
++
++__all__ = ["PIPELINE_ROLES", "ComposedPipeline", "build_pipeline", "build_predictor",
++           "load_object", "runtime_config"]
+diff --git a/zhixun_harness/codec.py b/zhixun_harness/codec.py
+index fe8ef58..de9e0d2 100644
+--- a/zhixun_harness/codec.py
++++ b/zhixun_harness/codec.py
+@@ -101,6 +101,32 @@ def flatten_inputs(inputs: Mapping, number: int = 0) -> dict[str, float]:
+     return flat
+ 
+ 
++def official_feature_order(inputs: Mapping) -> tuple[str, ...]:
++    """Feature paths in the order the official baselines use (``baselines/data.py::flatten``):
++    dict keys sorted at every level, list items by index.
++
++    Sorting the flattened path *strings* instead puts ``features[10]`` before
++    ``features[2]`` and scrambles every array input (tasks A and C), so the
++    columns no longer line up with the official checkpoint.
++    """
++    keys: list[str] = []
++
++    def walk(prefix: str, value):
++        if isinstance(value, dict):
++            for key in sorted(value):
++                walk(f"{prefix}.{key}" if prefix else str(key), value[key])
++        elif isinstance(value, (list, tuple)):
++            for index, item in enumerate(value):
++                walk(f"{prefix}[{index}]", item)
++        else:
++            keys.append(prefix)
++
++    if not isinstance(inputs, Mapping):
++        _fail("inputs must be a non-empty object")
++    walk("", inputs)
++    return tuple(keys)
++
++
+ def _feature_keys(rows: Sequence[Mapping], profile: StageProfile) -> tuple[str, ...]:
+     if profile.feature_paths:
+         keys = tuple(profile.feature_paths)
+@@ -109,7 +135,8 @@ def _feature_keys(rows: Sequence[Mapping], profile: StageProfile) -> tuple[str,
+         return keys
+     if not rows:
+         _fail("features file is empty")
+-    keys = tuple(sorted(flatten_inputs(rows[0].get("inputs"), 1)))
++    flatten_inputs(rows[0].get("inputs"), 1)            # validates the row
++    keys = official_feature_order(rows[0].get("inputs"))
+     if len(keys) != profile.feature_count:
+         _fail(
+             f"feature_count is {profile.feature_count} but the first row has {len(keys)} inputs",
+diff --git a/zhixun_harness/config.py b/zhixun_harness/config.py
+index db0237b..58aecdc 100644
+--- a/zhixun_harness/config.py
++++ b/zhixun_harness/config.py
+@@ -12,6 +12,8 @@ from .contracts import strict_json_loads
+ from .errors import ConfigError
+ 
+ CONFIG_SCHEMA = "harness-config.v1"
++# Pipeline roles a config may assign to member implementations ("package.module:Class").
++PIPELINE_ROLES = ("diagnose", "decide", "train_candidate", "evaluate_and_commit", "evaluator")
+ OVERLAY_SCHEMA = "dev-profile.v1"
+ 
+ 
+@@ -34,7 +36,8 @@ class HarnessConfig:
+     retry: dict = field(default_factory=lambda: {"read_attempts": 3, "backoff_seconds": 0.5, "on_stage_error": "continue"})
+     artifact: dict = field(default_factory=lambda: {"embed_arrays": False, "cleanup_tmp_on_start": False})
+     initial_checkpoint: str | None = None
+-    pipeline: str = "fakes"
++    pipeline: str | dict = "fakes"      # "fakes" or {role: "module:Class"}; see assembly.py
++    predictor: str = "official"         # "official", "fake" or "module:Class"
+     schema_version: str = CONFIG_SCHEMA
+ 
+     def __post_init__(self):
+@@ -48,6 +51,21 @@ class HarnessConfig:
+         if self.retry.get("on_stage_error") not in ("continue", "stop"):
+             raise ConfigError("retry.on_stage_error must be continue or stop")
+         BudgetState.from_config(self.budget)
++        if isinstance(self.pipeline, dict):
++            unknown = set(self.pipeline) - set(PIPELINE_ROLES)
++            if unknown:
++                raise ConfigError("unknown pipeline role(s): " + ", ".join(sorted(unknown)))
++            for role, spec in self.pipeline.items():
++                _check_spec(spec, f"pipeline.{role}")
++        elif self.pipeline != "fakes":
++            raise ConfigError('pipeline must be "fakes" or an object mapping roles to "module:Class"')
++        if self.predictor not in ("official", "fake"):
++            _check_spec(self.predictor, "predictor")
++
++
++def _check_spec(spec, name: str):
++    if not isinstance(spec, str) or spec.count(":") != 1 or not all(spec.split(":")):
++        raise ConfigError(f'{name} must look like "package.module:ClassName"')
+ 
+ 
+ def load_config(path: str | Path | None) -> HarnessConfig:
+@@ -62,7 +80,8 @@ def load_config(path: str | Path | None) -> HarnessConfig:
+         raise ConfigError(f"config file is invalid: {exc}") from exc
+     if not isinstance(data, dict):
+         raise ConfigError("config must be a JSON object")
+-    allowed = {"schema_version", "pipeline", "gate", "budget", "retry", "artifact", "initial_checkpoint"}
++    allowed = {"schema_version", "pipeline", "predictor", "gate", "budget", "retry", "artifact",
++               "initial_checkpoint"}
+     unknown = set(data) - allowed
+     if unknown:
+         raise ConfigError("unknown config field(s): " + ", ".join(sorted(unknown)))
+@@ -73,6 +92,7 @@ def load_config(path: str | Path | None) -> HarnessConfig:
+         artifact=dict(HarnessConfig().artifact, **data.get("artifact", {})),
+         initial_checkpoint=data.get("initial_checkpoint"),
+         pipeline=data.get("pipeline", "fakes"),
++        predictor=data.get("predictor", "official"),
+         schema_version=data.get("schema_version", CONFIG_SCHEMA),
+     )
+ 
+diff --git a/zhixun_harness/fakes.py b/zhixun_harness/fakes.py
+index 2b6ba63..40a21b8 100644
+--- a/zhixun_harness/fakes.py
++++ b/zhixun_harness/fakes.py
+@@ -75,6 +75,10 @@ class FakePipeline:
+     def __init__(self, gateway, gate: dict | None = None):
+         self.gateway = gateway
+         self.gate = gate or {"metric_name": "macro_f1", "direction": "maximize", "min_delta": 0.0, "max_regression": 0.02}
++        self.context = None
++
++    def bind_round(self, context):
++        self.context = context
+ 
+     def _round_number(self, bundle: StageBundle) -> int:
+         tail = bundle.stage_id.rsplit("-", 1)[-1]
+@@ -121,7 +125,13 @@ class FakePipeline:
+     ) -> CandidateModel | None:
+         if decision.action == "no_update":
+             return None
+-        payload = b"fake-checkpoint\n" + active.checkpoint_sha256.encode("ascii")
++        # Re-submit the parent's bytes when they are mounted, so a "promoted" fake candidate
++        # is still a loadable official checkpoint (the official predictor can serve it).
++        parent = getattr(self.context, "checkpoint_path", None)
++        if parent is not None and parent.is_file():
++            payload = parent.read_bytes()
++        else:
++            payload = b"fake-checkpoint\n" + active.checkpoint_sha256.encode("ascii")
+         seed = int(decision.params.get("seed", 1))
+         return CandidateModel(
+             candidate_id=f"cand-{uuid.uuid4()}",
+diff --git a/zhixun_harness/official.py b/zhixun_harness/official.py
+new file mode 100644
+index 0000000..910ba36
+--- /dev/null
++++ b/zhixun_harness/official.py
+@@ -0,0 +1,83 @@
++"""Access to the official baseline code and a real predictor built on it.
++
++In the image the official code lives in ``/app/baselines`` (copied from
++``vendor/baselines``); in a checkout it is ``<repo>/vendor/baselines``.
++``import_baselines()`` finds either, so member code can simply do::
++
++    from zhixun_harness.official import import_baselines
++    baselines = import_baselines()
++    model = baselines.model.Model.load(context.checkpoint_path)
++"""
++
++from __future__ import annotations
++
++import importlib
++import math
++import os
++import sys
++from pathlib import Path
++
++_VENDOR = Path(__file__).resolve().parents[1] / "vendor"
++
++
++def import_baselines():
++    """Return the official ``baselines`` package (with ``model``, ``data``, ``predict``)."""
++    try:
++        package = importlib.import_module("baselines")
++    except ImportError:
++        if _VENDOR.is_dir() and str(_VENDOR) not in sys.path:
++            sys.path.insert(0, str(_VENDOR))
++        package = importlib.import_module("baselines")
++    for name in ("model", "data", "predict"):
++        importlib.import_module(f"baselines.{name}")
++    return package
++
++
++def checkpoint_path(model_dir) -> Path:
++    """Checkpoint selected by the platform for prediction."""
++    explicit = os.environ.get("CONTEST_ARTIFACT_PATH")
++    if explicit:
++        return Path(explicit)
++    return Path(model_dir) / "checkpoint.npz"
++
++
++class OfficialPredictor:
++    """Predict with the official MLP checkpoint, honouring the SDK output rules.
++
++    * classification: ``[{"label", "score"}]`` with scores in [0, 1], unique labels and
++      exactly one highest score (ties are broken towards the first label);
++    * regression: ``{"value"}`` finite and non-negative (remaining life cannot be < 0).
++    """
++
++    def __init__(self):
++        self._model = None
++        self._path = None
++
++    def _load(self, path: Path):
++        if self._model is None or self._path != path:
++            baselines = import_baselines()
++            self._model = baselines.model.Model.load(path)
++            self._path = path
++        return self._model
++
++    def predict(self, sample, model_dir):
++        baselines = import_baselines()
++        model = self._load(checkpoint_path(model_dir))
++        task = getattr(sample, "task", None) or model.meta["task"]
++        if task != model.meta["task"]:
++            raise ValueError(f"sample task {task!r} does not match checkpoint task {model.meta['task']!r}")
++        outputs = baselines.predict.predict(model, sample.inputs)["outputs"]
++        if task == "regression":
++            value = float(outputs["value"])
++            if not math.isfinite(value):
++                raise ValueError("model produced a non-finite prediction")
++            return {"value": max(0.0, value)}
++        scores = [min(1.0, max(0.0, float(item["score"]))) for item in outputs]
++        if not all(math.isfinite(score) for score in scores):
++            raise ValueError("model produced a non-finite score")
++        best = max(range(len(scores)), key=lambda index: scores[index])
++        top = scores[best]
++        for index, score in enumerate(scores):          # keep exactly one maximum
++            if index != best and score >= top:
++                scores[index] = math.nextafter(top, 0.0)
++        return [{"label": str(item["label"]), "score": score} for item, score in zip(outputs, scores)]
+diff --git a/zhixun_harness/orchestrator.py b/zhixun_harness/orchestrator.py
+index c97fab3..9174baf 100644
+--- a/zhixun_harness/orchestrator.py
++++ b/zhixun_harness/orchestrator.py
+@@ -31,7 +31,9 @@ from .errors import (
+     HarnessError,
+     StageDataError,
+ )
+-from .fakes import FakeEvaluator, FakeModelGateway, FakePipeline
++from .assembly import build_pipeline
++from .fakes import FakeModelGateway
++from .round_state import RoundContext, RoundState, track_rows
+ from .sources import LocalManifestSource
+ from .store import ArtifactStore
+ 
+@@ -85,6 +87,7 @@ def run(
+     max_stages: int | None = None,
+     initial_checkpoint: str | Path | None = None,
+     overlay: dict | None = None,
++    gateway=None,
+ ) -> int:
+     global _STOP
+     _STOP = False
+@@ -123,6 +126,29 @@ def run(
+                               "data": {"sample_count": bundle.sample_count,
+                                        "canonical_sha256": bundle.canonical_sha256}})
+             started = time.monotonic()
++            # Same per-round context as the official path, so member code runs unchanged locally.
++            local_state = RoundState(store.root / "state")
++            local_state.root.mkdir(parents=True, exist_ok=True)
++            deltas = track_rows(local_state, {"train": bundle})
++            checkpoint = store.root / active.checkpoint_uri
++            context = RoundContext(
++                dataset_key=descriptor.task_id,
++                round_index=budget.stages,
++                state=local_state,
++                active=active,
++                parent_dir=checkpoint.parent,
++                eval_bundle=None,
++                history=[record.to_dict() for record in history],
++                artifacts=[],
++                checkpoint_path=checkpoint if checkpoint.is_file() else None,
++                new_rows=deltas.get("train"),
++                gateway=gateway or getattr(pipeline, "gateway", None),
++                gate=dict(config.gate),
++            )
++            for component in (pipeline, evaluator):
++                hook = getattr(component, "bind_round", None)
++                if callable(hook):
++                    hook(context)
+             current = evaluator.evaluate(active, bundle)
+             diagnosis = pipeline.diagnose(bundle, current, budget)
+             txn.write_json("diagnosis.json", diagnosis.to_dict())
+@@ -236,9 +262,10 @@ def main(argv: list[str] | None = None) -> int:
+             initial = Path(overlay.get("package_dir", ".")) / overlay["initial_checkpoint"]
+         source = LocalManifestSource(args.stage_root)
+         with ArtifactStore(args.artifact_root, args.run_id) as store:
+-            pipeline = FakePipeline(FakeModelGateway(), config.gate)
+-            run(source, store, pipeline, FakeEvaluator(), config,
+-                max_stages=args.max_stages, initial_checkpoint=initial, overlay=overlay)
++            gateway = FakeModelGateway()
++            pipeline, evaluator = build_pipeline(config, gateway)   # members' classes per config
++            run(source, store, pipeline, evaluator, config,
++                max_stages=args.max_stages, initial_checkpoint=initial, overlay=overlay, gateway=gateway)
+         return 0
+     except BudgetExceeded as exc:
+         LOGGER.error("%s", exc)
+diff --git a/zhixun_harness/round_runner.py b/zhixun_harness/round_runner.py
+index 5ac4eea..0ae4a05 100644
+--- a/zhixun_harness/round_runner.py
++++ b/zhixun_harness/round_runner.py
+@@ -21,7 +21,8 @@ from .contracts import ActiveModel, StageRecord, canonical_json, now_utc
+ from .hashing import sha256_bytes
+ from .round_state import RoundContext, RoundState, reference_metrics, resolve_rollback, track_rows
+ from .errors import StageDataError
+-from .fakes import FakeEvaluator, FakePipeline, FakePredictor, RoundModelGateway
++from .assembly import build_pipeline, build_predictor, runtime_config
++from .fakes import FakeEvaluator, RoundModelGateway
+ from .sources import WorkspaceV2Source
+ 
+ PREDICT_ARGV = ["python3", "/app/harness.py", "predict"]
+@@ -103,137 +104,239 @@ def _with_evidence_line(text: str, line: str) -> str:
+     return _clip_utf8(text, max(room, 0)) + "\n" + line
+ 
+ 
+-def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None = None) -> dict:
+-    config = config or HarnessConfig()
+-    source = WorkspaceV2Source(rnd)
+-    descriptor = source.next()
+-    if descriptor is None:
+-        raise StageDataError("the round source produced no stage")
++NO_DATA_SHA256 = "sha256:" + "0" * 64       # bundle hash recorded when the data itself failed
++TIME_RESERVE_SECONDS = 30.0                   # keep at least this much of wall time for bookkeeping
++TIME_RESERVE_FRACTION = 0.15                  # ... or this share of it, whichever is larger
+ 
+-    profile = source.profile
+-    bundle = bind_stage(normalize_stage(source.read(), profile), descriptor.stage_id)
+-    eval_bundle = None
+-    if source.validation_rows:
+-        eval_bundle = bind_stage(
+-            normalize_stage(source.read_validation(), profile),
+-            descriptor.stage_id + "-validation",
+-        )
+ 
++def _protocol_error_types() -> tuple:
++    """SDK protocol errors must never be swallowed (SDK 1.0.4: after an interrupted RPC the
++    session is unusable; later calls raise RPC_OUTCOME_UNKNOWN)."""
++    try:
++        from contest_harness.errors import HarnessError  # type: ignore
++        return (HarnessError,)
++    except ImportError:
++        return ()
++
++
++def _is_protocol_error(exc: BaseException) -> bool:
++    return isinstance(exc, _protocol_error_types()) or getattr(exc, "code", None) == "RPC_OUTCOME_UNKNOWN"
++
++
++def _deadline(rnd, started: float) -> float | None:
++    wall = getattr(rnd, "wall_seconds", None)
++    if isinstance(wall, bool) or not isinstance(wall, (int, float)) or wall <= 0:
++        return None
++    return started + float(wall)
++
++
++def _time_reserve(rnd) -> float:
++    wall = getattr(rnd, "wall_seconds", None)
++    share = TIME_RESERVE_FRACTION * wall if isinstance(wall, (int, float)) and wall > 0 else 0.0
++    return max(TIME_RESERVE_SECONDS, share)
++
++
++class _Round:
++    """Mutable bag for everything one round produces (some parts stay None on failure)."""
++
++    def __init__(self, rnd, active: ActiveModel):
++        self.bundle = self.eval_bundle = None
++        self.deltas = {}
++        self.context = None
++        self.current = {}
++        self.diagnosis = self.decision = None
++        self.candidate = self.evaluation = self.submitted = None
++        self.written_sha256 = None
++        self.rollback = None
++        self.failure = None
++        self.skipped = None
++        self.step = "start"
++        self.selected_artifact_id = str(rnd.parent.artifact_id)
++        self.final_action = "no_update"
++        self.active_after = active.checkpoint_sha256
++
++
++def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None = None) -> dict:
++    config = config or runtime_config()
+     started = time.monotonic()
+     cpu_started = time.process_time()
++    deadline = _deadline(rnd, started)
+     previous_entries, ledger_ok, ledger_problem = _previous_evidence(rnd)
+     # Writable copy of /state, opened now so members can read previous rounds and
+     # write their own slots; saved once at the end of the round.
+     state = RoundState.open(rnd, _work_dir())
+     budget = state.load_budget(config.budget)       # usage carried over from earlier rounds
+-    budget.begin_stage()
+-    # The platform hands over all data so far each round; mark which rows are new.
+-    deltas = track_rows(state, {"train": bundle, "validation": eval_bundle})
+-
+     gateway = RoundModelGateway(rnd)
+-    pipeline = pipeline or FakePipeline(gateway, config.gate)
+-    evaluator = evaluator or FakeEvaluator()
+     active = _active_from_round(rnd)
+     history_records = list(rnd.history())
+-    context = RoundContext(
++    r = _Round(rnd, active)
++
++    try:
++        _run_members(rnd, r, config, state, budget, gateway, active, history_records,
++                     previous_entries, deadline, pipeline, evaluator)
++    except Exception as exc:  # noqa: BLE001 - member/data errors must not lose the round
++        if _is_protocol_error(exc):
++            raise
++        # Keep the parent, record why, and still finish the round properly.
++        r.failure = {"step": r.step, "type": type(exc).__name__, "message": str(exc)[:1000]}
++        r.final_action = "failed"
++        r.selected_artifact_id = str(rnd.parent.artifact_id)
++        r.active_after = active.checkpoint_sha256
++        print(f"round failed at {r.step}: {type(exc).__name__}: {exc}", file=sys.stderr)
++        if not list(rnd.call_ids):
++            # The platform requires at least one real model call per round.
++            gateway.call([{"role": "user", "content":
++                           f"本轮流程在 {r.step} 步骤出错（{type(exc).__name__}），已保留当前模型。请回复：收到。"}],
++                         max_tokens=16, temperature=0)
++
++    return _finish_round(rnd, r, state, budget, gateway, active, history_records, previous_entries,
++                         ledger_ok, ledger_problem, started, cpu_started)
++
++
++def _run_members(rnd, r: _Round, config, state, budget, gateway, active, history_records,
++                 previous_entries, deadline, pipeline, evaluator):
++    r.step = "data"
++    source = WorkspaceV2Source(rnd)
++    descriptor = source.next()
++    if descriptor is None:
++        raise StageDataError("the round source produced no stage")
++    profile = source.profile
++    r.bundle = bind_stage(normalize_stage(source.read(), profile), descriptor.stage_id)
++    if source.validation_rows:
++        r.eval_bundle = bind_stage(normalize_stage(source.read_validation(), profile),
++                                   descriptor.stage_id + "-validation")
++    # The platform hands over all data so far each round; mark which rows are new.
++    r.deltas = track_rows(state, {"train": r.bundle, "validation": r.eval_bundle})
++
++    r.step = "budget"
++    budget.begin_stage()
++
++    r.step = "assembly"
++    if pipeline is None:
++        pipeline, built_evaluator = build_pipeline(config, gateway)
++        evaluator = evaluator or built_evaluator
++    evaluator = evaluator or FakeEvaluator()
++    r.context = context = RoundContext(
+         dataset_key=str(rnd.dataset_key),
+         round_index=int(rnd.round_index),
+         state=state,
+         active=active,
+         parent_dir=Path(getattr(rnd.parent, "root", "/previous")),
+-        eval_bundle=eval_bundle,
++        eval_bundle=r.eval_bundle,
+         history=history_records,
+         artifacts=list(getattr(rnd, "artifacts", []) or []),
+         limits=dict(getattr(rnd, "limits", {}) or {}),
+         checkpoint_path=_parent_checkpoint_path(rnd),
+         reference=reference_metrics(previous_entries, str(rnd.parent.artifact_id)),
+-        new_rows=deltas.get("train"),
+-        new_validation_rows=deltas.get("validation"),
++        new_rows=r.deltas.get("train"),
++        new_validation_rows=r.deltas.get("validation"),
++        gateway=gateway,
++        gate=dict(config.gate),
++        deadline=deadline,
+     )
+     _bind(pipeline, context)
+     _bind(evaluator, context)
+-    current = evaluator.evaluate(active, eval_bundle or bundle)
+-    diagnosis = pipeline.diagnose(bundle, current, budget)
+-    decision = pipeline.decide(diagnosis, history_records, budget)
+-
+-    candidate = None
+-    evaluation = None
+-    submitted = None
+-    written_sha256 = None
+-    selected_artifact_id = str(rnd.parent.artifact_id)
+-    final_action = decision.action
+-    active_after = active.checkpoint_sha256
+-    rollback = None
++
++    r.step = "evaluate_current"
++    r.current = evaluator.evaluate(active, r.eval_bundle or r.bundle)
++    r.step = "diagnose"
++    r.diagnosis = pipeline.diagnose(r.bundle, r.current, budget)
++    r.step = "decide"
++    r.decision = decision = pipeline.decide(r.diagnosis, history_records, budget)
++    r.final_action = decision.action
+ 
+     def roll_back(target_sha256=None):
+         """Select the earlier artifact; fall back to keeping the parent if there is none."""
+-        nonlocal selected_artifact_id, final_action, active_after, rollback
+-        rollback = resolve_rollback(
++        r.rollback = resolve_rollback(
+             parent_artifact_id=str(rnd.parent.artifact_id),
+             artifacts=context.artifacts,
+             ledger=previous_entries,
+             target_sha256=target_sha256,
+         )
+-        if rollback.artifact_id is None:
+-            final_action = "keep"
+-            print("rollback requested but not possible: " + str(rollback.problem), file=sys.stderr)
++        if r.rollback.artifact_id is None:
++            r.final_action = "keep"
++            print("rollback requested but not possible: " + str(r.rollback.problem), file=sys.stderr)
+             return
+-        selected_artifact_id = rollback.artifact_id
+-        active_after = rollback.checkpoint_sha256
+-        final_action = "rollback"
++        r.selected_artifact_id = r.rollback.artifact_id
++        r.active_after = r.rollback.checkpoint_sha256
++        r.final_action = "rollback"
+ 
+     if decision.action == "rollback":
++        r.step = "rollback"
+         roll_back(decision.params.get("target_checkpoint_sha256"))
+-    elif decision.action != "no_update":
+-        budget.begin_candidate()
+-        candidate = pipeline.train_candidate(bundle, decision, active, budget)
+-        if candidate is None:
+-            raise StageDataError("pipeline returned no candidate")
+-        evaluation = pipeline.evaluate_and_commit(
+-            bundle, candidate, active, config.gate, eval_bundle=eval_bundle
++        return
++    if decision.action == "no_update":
++        return
++
++    left = context.time_left()
++    if left is not None and left < _time_reserve(rnd):
++        # Not enough wall time to train, evaluate and still finish safely: keep the parent.
++        r.skipped = {"reason": "time", "seconds_left": round(left, 1),
++                     "reserve_seconds": round(_time_reserve(rnd), 1)}
++        r.final_action = "keep"
++        print(f"skipping training: {left:.0f}s left", file=sys.stderr)
++        return
++
++    r.step = "train_candidate"
++    budget.begin_candidate()
++    r.candidate = candidate = pipeline.train_candidate(r.bundle, decision, active, budget)
++    if candidate is None:
++        raise StageDataError("pipeline returned no candidate")
++    r.step = "evaluate_candidate"
++    r.evaluation = evaluation = pipeline.evaluate_and_commit(
++        r.bundle, candidate, active, config.gate, eval_bundle=r.eval_bundle)
++    if evaluation.gate == "promote":
++        r.step = "submit_candidate"
++        candidate_dir = _work_dir() / f"candidate-{uuid.uuid4().hex[:12]}"
++        candidate_dir.mkdir(parents=True, exist_ok=False)
++        payload = candidate.checkpoint_bytes
++        if payload is None:
++            raise StageDataError("candidate has no checkpoint bytes")
++        (candidate_dir / "checkpoint.npz").write_bytes(payload)
++        r.written_sha256 = sha256_bytes(payload)
++        # Provenance travels with the artifact: which data, diagnosis and decision produced it.
++        (candidate_dir / PROVENANCE_NAME).write_text(canonical_json({
++            "schema_version": "candidate-provenance.v1",
++            "dataset_key": str(rnd.dataset_key),
++            "round_index": int(rnd.round_index),
++            "parent_artifact_id": str(rnd.parent.artifact_id),
++            "parent_checkpoint_sha256": active.checkpoint_sha256,
++            "checkpoint_sha256": r.written_sha256,
++            "train_bundle_sha256": r.bundle.canonical_sha256,
++            "train_source_sha256": r.bundle.source_sha256,
++            "validation_bundle_sha256": r.eval_bundle.canonical_sha256 if r.eval_bundle else None,
++            "validation_source_sha256": r.eval_bundle.source_sha256 if r.eval_bundle else None,
++            "diagnosis_id": r.diagnosis.diagnosis_id,
++            "decision_id": decision.decision_id,
++            "candidate_id": candidate.candidate_id,
++            "evaluation_id": evaluation.evaluation_id,
++        }) + "\n", encoding="utf-8")
++        r.submitted = rnd.submit_candidate(
++            candidate_dir,
++            hypothesis=_clip_utf8(r.diagnosis.notes or "harness candidate", REASON_LIMIT),
++            change_summary=_clip_utf8(decision.rationale, REASON_LIMIT),
++            configuration=dict(decision.params),
++            seed=int(decision.params.get("seed", 1)),
++            checkpoint_paths=["checkpoint.npz"],
++            code_paths=[],
++            predict_argv=PREDICT_ARGV,
+         )
+-        if evaluation.gate == "promote":
+-            candidate_dir = _work_dir() / f"candidate-{uuid.uuid4().hex[:12]}"
+-            candidate_dir.mkdir(parents=True, exist_ok=False)
+-            payload = candidate.checkpoint_bytes
+-            if payload is None:
+-                raise StageDataError("candidate has no checkpoint bytes")
+-            (candidate_dir / "checkpoint.npz").write_bytes(payload)
+-            written_sha256 = sha256_bytes(payload)
+-            # Provenance travels with the artifact: which data, diagnosis and decision produced it.
+-            (candidate_dir / PROVENANCE_NAME).write_text(canonical_json({
+-                "schema_version": "candidate-provenance.v1",
+-                "dataset_key": str(rnd.dataset_key),
+-                "round_index": int(rnd.round_index),
+-                "parent_artifact_id": str(rnd.parent.artifact_id),
+-                "parent_checkpoint_sha256": active.checkpoint_sha256,
+-                "checkpoint_sha256": written_sha256,
+-                "train_bundle_sha256": bundle.canonical_sha256,
+-                "train_source_sha256": bundle.source_sha256,
+-                "validation_bundle_sha256": eval_bundle.canonical_sha256 if eval_bundle else None,
+-                "validation_source_sha256": eval_bundle.source_sha256 if eval_bundle else None,
+-                "diagnosis_id": diagnosis.diagnosis_id,
+-                "decision_id": decision.decision_id,
+-                "candidate_id": candidate.candidate_id,
+-                "evaluation_id": evaluation.evaluation_id,
+-            }) + "\n", encoding="utf-8")
+-            submitted = rnd.submit_candidate(
+-                candidate_dir,
+-                hypothesis=diagnosis.notes or "fake harness candidate",
+-                change_summary=decision.rationale,
+-                configuration=dict(decision.params),
+-                seed=int(decision.params.get("seed", 1)),
+-                checkpoint_paths=["checkpoint.npz"],
+-                code_paths=[],
+-                predict_argv=PREDICT_ARGV,
+-            )
+-            selected_artifact_id = submitted["artifact_id"]
+-            final_action = "promote"
+-            active_after = written_sha256
+-        elif evaluation.gate == "rollback":
+-            roll_back()
+-        else:
+-            final_action = "keep"
++        r.selected_artifact_id = r.submitted["artifact_id"]
++        r.final_action = "promote"
++        r.active_after = r.written_sha256
++    elif evaluation.gate == "rollback":
++        r.step = "rollback"
++        roll_back()
++    else:
++        r.final_action = "keep"
++
++
++def _finish_round(rnd, r: _Round, state, budget, gateway, active, history_records, previous_entries,
++                  ledger_ok, ledger_problem, started, cpu_started) -> dict:
++    bundle, eval_bundle, diagnosis, decision = r.bundle, r.eval_bundle, r.diagnosis, r.decision
++    candidate, evaluation = r.candidate, r.evaluation
++    bundle_sha256 = bundle.canonical_sha256 if bundle is not None else NO_DATA_SHA256
++    stage_id = bundle.stage_id if bundle is not None else f"round-{int(rnd.round_index):04d}"
+ 
+     # Book this round's usage before it is recorded and persisted.
+     budget.record_usage(cpu_seconds=time.process_time() - cpu_started,
+@@ -243,25 +346,26 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+     record = StageRecord(
+         record_id=f"rec-{uuid.uuid4()}",
+         run_id=str(getattr(rnd, "frame", {}).get("run_id") or "platform"),
+-        task_id=bundle.task_id,
+-        stage_id=bundle.stage_id,
+-        attempt_id=diagnosis.attempt_id,
+-        bundle_sha256=bundle.canonical_sha256,
+-        diagnosis_id=diagnosis.diagnosis_id,
+-        decision_id=decision.decision_id,
+-        final_action=final_action,
++        task_id=str(rnd.dataset_key),
++        stage_id=stage_id,
++        attempt_id=diagnosis.attempt_id if diagnosis else "a1",
++        bundle_sha256=bundle_sha256,
++        diagnosis_id=diagnosis.diagnosis_id if diagnosis else "none",
++        decision_id=decision.decision_id if decision else "none",
++        final_action=r.final_action,
+         active_before_sha256=active.checkpoint_sha256,
+-        active_after_sha256=active_after,
++        active_after_sha256=r.active_after,
+         timings={"total": time.monotonic() - started},
+         events_count=0,
+         candidate_id=candidate.candidate_id if candidate else None,
+         evaluation_id=evaluation.evaluation_id if evaluation else None,
+     )
+     previous_record = previous_entries[-1].get("record", {}) if previous_entries else None
++    context = r.context
+     entry = ev.seal(ev.new_entry(
+         dataset_key=str(rnd.dataset_key),
+         round_index=int(rnd.round_index),
+-        stage_id=bundle.stage_id,
++        stage_id=stage_id,
+         platform={
+             "run_id": record.run_id,
+             "parent_artifact_id": str(rnd.parent.artifact_id),
+@@ -269,30 +373,33 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+             "parent_state_sha256": str(getattr(rnd, "state_sha256", "") or ""),
+             "model_name": str(rnd.model_name),
+             "prompt_version": str(rnd.prompt_version),
++            "wall_seconds": getattr(rnd, "wall_seconds", None),
+         },
+         data={"train": ev.bundle_summary(bundle), "validation": ev.bundle_summary(eval_bundle)},
+-        new_rows={name: delta.to_dict() for name, delta in deltas.items()},
+-        reference_metrics=dict(context.reference),
+-        current_metrics=dict(current),
++        new_rows={name: delta.to_dict() for name, delta in r.deltas.items()},
++        reference_metrics=dict(context.reference) if context else None,
++        current_metrics=dict(r.current),
+         history_ids_read=[str(item.get("id")) for item in history_records],
+-        diagnosis=diagnosis.to_dict(),
+-        decision=decision.to_dict(),
++        diagnosis=diagnosis.to_dict() if diagnosis else None,
++        decision=decision.to_dict() if decision else None,
+         candidate=candidate.to_dict() if candidate else None,
+         candidate_checkpoint=None if candidate is None else {
+             "declared_sha256": candidate.checkpoint_sha256,
+-            "written_sha256": written_sha256,
+-            "matches": written_sha256 is None or written_sha256 == candidate.checkpoint_sha256,
++            "written_sha256": r.written_sha256,
++            "matches": r.written_sha256 is None or r.written_sha256 == candidate.checkpoint_sha256,
+         },
+         evaluation=evaluation.to_dict() if evaluation else None,
+         record=record.to_dict(),
+-        selected_artifact_id=selected_artifact_id,
+-        platform_summary=(submitted or {}).get("summary"),   # platform's own validation measurement
++        selected_artifact_id=r.selected_artifact_id,
++        platform_summary=(r.submitted or {}).get("summary"),   # platform's own validation measurement
+         model_call_ids=list(rnd.call_ids),
+         budget=budget.to_dict(),
+-        rollback=None if rollback is None else {
+-            "requested_by": "decision" if decision.action == "rollback" else "evaluation_gate",
+-            **rollback.to_dict(),
++        rollback=None if r.rollback is None else {
++            "requested_by": "decision" if decision and decision.action == "rollback" else "evaluation_gate",
++            **r.rollback.to_dict(),
+         },
++        failure=r.failure,
++        skipped=r.skipped,
+         checks={
+             "ledger_chain_ok": ledger_ok,
+             "ledger_problem": ledger_problem,
+@@ -305,15 +412,15 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+     state_sha256 = _save_state(rnd, state, {
+         "round_index": int(rnd.round_index),
+         "dataset_key": str(rnd.dataset_key),
+-        "final_action": final_action,
++        "final_action": r.final_action,
+         "record_id": record.record_id,
+-        "diagnosis_id": diagnosis.diagnosis_id,
+-        "decision_id": decision.decision_id,
++        "diagnosis_id": record.diagnosis_id,
++        "decision_id": record.decision_id,
+         "candidate_id": candidate.candidate_id if candidate else None,
+         "evaluation_id": evaluation.evaluation_id if evaluation else None,
+-        "selected_artifact_id": selected_artifact_id,
+-        "train_bundle_sha256": bundle.canonical_sha256,
+-        "train_source_sha256": bundle.source_sha256,
++        "selected_artifact_id": r.selected_artifact_id,
++        "train_bundle_sha256": bundle_sha256,
++        "train_source_sha256": bundle.source_sha256 if bundle is not None else None,
+         "validation_bundle_sha256": eval_bundle.canonical_sha256 if eval_bundle else None,
+         "validation_source_sha256": eval_bundle.source_sha256 if eval_bundle else None,
+         "active_before_sha256": record.active_before_sha256,
+@@ -322,41 +429,51 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+         "evidence_ledger": f"{ev.EVIDENCE_DIR}/{ev.LEDGER_NAME}",
+         "budget_used": budget.to_dict()["used"],
+         "budget_exhausted": budget.exhausted(),
++        "failure": r.failure,
+     }, entry)
+     print(json.dumps({"evidence": entry["entry_sha256"], "record_id": record.record_id,
+-                      "final_action": final_action, "state_sha256": state_sha256,
++                      "final_action": r.final_action, "state_sha256": state_sha256,
+                       "ledger_chain_ok": ledger_ok}, ensure_ascii=False), file=sys.stderr)
+ 
+     # The platform keeps ``reason``; the evidence line links its record to our ledger entry.
+-    rationale = decision.rationale
+-    if rollback is not None and rollback.artifact_id is None:
+-        rationale = f"[rollback not possible, kept parent: {rollback.problem}]\n{rationale}"
+-    elif rollback is not None:
+-        rationale = f"[rolled back to {rollback.artifact_id} ({rollback.resolved_by})]\n{rationale}"
++    rationale = decision.rationale if decision else "成员流程未产生决定"
++    if r.failure is not None:
++        rationale = (f"[failed at {r.failure['step']}: {r.failure['type']}: {r.failure['message'][:300]}; "
++                     f"kept parent]\n{rationale}")
++    elif r.skipped is not None:
++        rationale = f"[training skipped: {r.skipped['seconds_left']}s left; kept parent]\n{rationale}"
++    elif r.rollback is not None and r.rollback.artifact_id is None:
++        rationale = f"[rollback not possible, kept parent: {r.rollback.problem}]\n{rationale}"
++    elif r.rollback is not None:
++        rationale = f"[rolled back to {r.rollback.artifact_id} ({r.rollback.resolved_by})]\n{rationale}"
+     reason = _with_evidence_line(
+         rationale,
+-        f"[evidence] final={final_action} entry={entry['entry_sha256']} "
+-        f"record={record.record_id} data={bundle.canonical_sha256}",
++        f"[evidence] final={r.final_action} entry={entry['entry_sha256']} "
++        f"record={record.record_id} data={bundle_sha256}",
+     )
++    params = dict(decision.params) if decision else {}
++    hypothesis = (diagnosis.notes if diagnosis and diagnosis.notes else
++                  f"round {int(rnd.round_index)}: {r.final_action}")
+     rnd.finish(
+-        selected_artifact_id=selected_artifact_id,
+-        hypothesis=diagnosis.notes or "fake harness candidate",
+-        change_summary=decision.rationale,
++        selected_artifact_id=r.selected_artifact_id,
++        hypothesis=_clip_utf8(hypothesis, REASON_LIMIT),
++        change_summary=_clip_utf8(decision.rationale if decision else rationale, REASON_LIMIT),
+         reason=reason,
+-        configuration=dict(decision.params),
+-        seed=int(decision.params.get("seed", 1)),
++        configuration=params,
++        seed=int(params.get("seed", 1)),
+         history_ids=[item["id"] for item in history_records],
+         model_call_ids=list(rnd.call_ids),
+     )
+     return {
+-        "final_action": final_action,
+-        "selected_artifact_id": selected_artifact_id,
++        "final_action": r.final_action,
++        "selected_artifact_id": r.selected_artifact_id,
+         "diagnosis": diagnosis,
+         "decision": decision,
+         "candidate": candidate,
+         "evaluation": evaluation,
+         "record": record,
+         "evidence": entry,
++        "failure": r.failure,
+     }
+ 
+ 
+@@ -364,5 +481,12 @@ def train(rnd):
+     return run_round(rnd)
+ 
+ 
++_PREDICTOR = None
++
++
+ def predict(sample, model_dir):
+-    return FakePredictor().predict(sample, model_dir)
++    """Official predict entry: the predictor named in the config (default: official MLP)."""
++    global _PREDICTOR
++    if _PREDICTOR is None:
++        _PREDICTOR = build_predictor(runtime_config())
++    return _PREDICTOR.predict(sample, model_dir)
+diff --git a/zhixun_harness/round_state.py b/zhixun_harness/round_state.py
+index ad23342..e0d550b 100644
+--- a/zhixun_harness/round_state.py
++++ b/zhixun_harness/round_state.py
+@@ -21,6 +21,7 @@ from __future__ import annotations
+ import hashlib
+ import json
+ import re
++import time
+ import uuid
+ from dataclasses import dataclass, field
+ from pathlib import Path
+@@ -245,10 +246,19 @@ class RoundContext:
+     reference: Mapping = field(default_factory=dict)   # see reference_metrics()
+     new_rows: RowDelta | None = None       # aligned with the training bundle's ids
+     new_validation_rows: RowDelta | None = None
++    gateway: object | None = None           # ModelGateway for platform model calls (member 3)
++    gate: Mapping = field(default_factory=dict)   # promotion rules from the config (member 5)
++    deadline: float | None = None           # time.monotonic() value when the round's wall time ends
+ 
+     def member_dir(self, name: str) -> Path:
+         return self.state.member_dir(name)
+ 
++    def time_left(self) -> float | None:
++        """Seconds of wall time left in this round, or None when the platform gave no limit."""
++        if self.deadline is None:
++            return None
++        return self.deadline - time.monotonic()
++
+ 
+ # ---------------------------------------------------------------------------- rollback
+ 
+diff --git a/zhixun_harness/sigterm.py b/zhixun_harness/sigterm.py
+new file mode 100644
+index 0000000..cdf7cb0
+--- /dev/null
++++ b/zhixun_harness/sigterm.py
+@@ -0,0 +1,31 @@
++"""Exit promptly on SIGTERM.
++
++In a container the harness process is often PID 1, and the kernel does not apply the
++default SIGTERM action to PID 1: without an explicit handler a platform stop is ignored
++until SIGKILL.  The SDK only imports ``contest_submission`` after it has read the start
++frame, so the handler must exist earlier: the image installs ``zhixun_sigterm.pth`` in
++site-packages, which imports this module when the interpreter starts.
++
++SDK 1.0.4 forbids continuing RPC after an interruption, so the handler just exits.
++"""
++
++from __future__ import annotations
++
++import signal
++import threading
++
++
++def _terminate(signum, frame):
++    raise SystemExit(128 + signum)
++
++
++def install() -> bool:
++    if threading.current_thread() is not threading.main_thread():
++        return False
++    if signal.getsignal(signal.SIGTERM) is _terminate:
++        return True
++    signal.signal(signal.SIGTERM, _terminate)
++    return True
++
++
++install()
+diff --git a/zhixun_harness/sources.py b/zhixun_harness/sources.py
+index b541e88..5bb4a2c 100644
+--- a/zhixun_harness/sources.py
++++ b/zhixun_harness/sources.py
+@@ -11,7 +11,7 @@ import os
+ from pathlib import Path, PurePosixPath
+ from typing import Mapping, Protocol
+ 
+-from .codec import DEFAULT_FORBIDDEN, MAX_FILE_BYTES, flatten_inputs, parse_jsonl
++from .codec import DEFAULT_FORBIDDEN, MAX_FILE_BYTES, flatten_inputs, official_feature_order, parse_jsonl
+ from .contracts import StageDescriptor, StageProfile, strict_json_loads
+ from .errors import ConfigError, StageDataError
+ 
+@@ -138,7 +138,8 @@ class WorkspaceV2Source:
+         first_inputs = self._train_rows[0].get("inputs")
+         if not isinstance(first_inputs, dict) or not first_inputs:
+             raise StageDataError("the first training row has no inputs")
+-        feature_keys = tuple(sorted(flatten_inputs(first_inputs, 1)))
++        flatten_inputs(first_inputs, 1)                  # validates the row
++        feature_keys = official_feature_order(first_inputs)   # same column order as the checkpoint
+         task_type = task.get("task_type") or task.get("task") or "classification"
+         if task_type not in ("classification", "regression"):
+             raise StageDataError(f"unsupported task type: {task_type}")
+diff --git "a/\345\267\262\345\256\214\346\210\220.md" "b/\345\267\262\345\256\214\346\210\220.md"
+index 144e8c7..33e3881 100644
+--- "a/\345\267\262\345\256\214\346\210\220.md"
++++ "b/\345\267\262\345\256\214\346\210\220.md"
+@@ -17,6 +17,7 @@
+ - 2026-11-19：正式路径保存证据。`/state/evidence/rounds.jsonl` 哈希链记录每轮数据哈希、诊断、决策、候选、评测和 StageRecord；候选附 `provenance.json`；`python -m pytest -q`：**47 passed**
+ - 2026-11-19：正式路径补全「处理下一批」：回滚真正选回早期产物；预算跨轮累计并记入 CPU/Token；各成员有 `members/<name>/` 跨轮目录（`bind_round` 上下文）；`python -m pytest -q`：**56 passed**
+ - 2026-11-19：成员 2 的输入补齐：`context.new_rows` 标记新来的行（id / 内容两种比对），`context.checkpoint_path` 当前模型检查点，`context.reference` 参考成绩；证据账本记入平台验证摘要和新行统计；`python -m pytest -q`：**61 passed**
++- 2026-11-19：补齐成员 1 剩余项：特征列顺序与官方检查点一致（修复）；正式路径失败兜底；官方基线代码进镜像、真实预测入口；配置组装各成员实现；墙钟时间检查；SIGTERM 处理；镜像实际构建并通过断网/只读/非 root 验收（276 MiB）；10 阶段 UCI 本地流；`python -m pytest -q`：**84 passed, 1 skipped**
+ 
+ - `python -m pytest -q`：**41 passed**
+ - 本地两阶段闭环：`stage-01 → stage-02`，生成 `active-model.json`、`bundle.json`、`diagnosis.json`、`decision.json`、`evaluation.json`、`record.json`、`events.jsonl`
+@@ -25,8 +26,7 @@
+ 
+ ## 尚未完成
+ 
+-- Docker 镜像未实际构建（当前 WSL 没有 Docker）
+-- SIGTERM、只读输入、断网、非 root 等 Linux 验收项待补
++- 平台上的 `/workspace` 是否对非 root 用户（65534）可写，需在首次试运行时确认
+ - 成员 2–5 的算法仍是 `fakes.py` 中的假实现，不可得分
+ 
+ ## 常用命令
+-- 
+2.43.0
+

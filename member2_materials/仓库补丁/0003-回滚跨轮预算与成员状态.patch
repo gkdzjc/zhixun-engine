@@ -1,0 +1,845 @@
+From b37e5a7609241175eb2000abd3d08648bf31d66f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 19 Nov 2026 01:44:20 -0500
+Subject: [PATCH 3/5] =?UTF-8?q?feat:=20=E6=AD=A3=E5=BC=8F=E8=B7=AF?=
+ =?UTF-8?q?=E5=BE=84=E8=A1=A5=E5=85=A8=E5=9B=9E=E6=BB=9A=E3=80=81=E8=B7=A8?=
+ =?UTF-8?q?=E8=BD=AE=E9=A2=84=E7=AE=97=E4=B8=8E=E6=88=90=E5=91=98=E7=8A=B6?=
+ =?UTF-8?q?=E6=80=81?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 回滚：Decision.action=rollback 或 Evaluation.gate=rollback 时真正选回早期产物。
+  按 params.target_checkpoint_sha256，或从证据账本找当前父模型的上一个版本；
+  目标须在平台本轮 artifacts 中且回执校验通过。无目标时保留父模型并写明原因
+- 跨轮状态：/state 每轮开始打开可写副本、结束统一保存；新增可选 bind_round(context)，
+  各成员通过 context.member_dir(name) 获得 members/<name>/ 跨轮目录；保存前检查 64 文件/512MiB 上限
+- 预算：已用量存 harness/budget.json，跨轮累计；记入每轮 CPU 时间与 RoundModelGateway 的 Token 用量
+- 新增 round_state.py、tests/test_round_state.py、tests/round_state_submission.py；接口契约第七节
+
+python -m pytest -q：56 passed
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019vExMgUb3WDz2wLKwd9mdk
+---
+ README.md                                 |   8 +
+ docs/interface-contract.md                |  55 ++++++
+ tests/round_state_submission.py           |  36 ++++
+ tests/test_round_protocol.py              |  74 +++++++-
+ tests/test_round_state.py                 |  82 +++++++++
+ zhixun_harness/budget.py                  |  36 ++++
+ zhixun_harness/fakes.py                   |   8 +
+ zhixun_harness/pipeline.py                |   5 +
+ zhixun_harness/round_runner.py            |  99 +++++++++--
+ zhixun_harness/round_state.py             | 206 ++++++++++++++++++++++
+ "\345\267\262\345\256\214\346\210\220.md" |   1 +
+ 11 files changed, 589 insertions(+), 21 deletions(-)
+ create mode 100644 tests/round_state_submission.py
+ create mode 100644 tests/test_round_state.py
+ create mode 100644 zhixun_harness/round_state.py
+
+diff --git a/README.md b/README.md
+index 39ddf61..147c35e 100644
+--- a/README.md
++++ b/README.md
+@@ -861,6 +861,14 @@ python -m zhixun_harness.orchestrator \
+ `checks` 里，并检查父检查点是否等于上一轮记录的 `active_after_sha256`。全部证据只占
+ 2 个状态文件，每轮约 6KB，不受 SDK「单次状态最多 64 个文件」的限制。
+ 
++### 跨轮状态、预算与回滚（`round_runner.py`）
++
++- `/state` 在每轮开始时打开可写副本，本轮结束统一保存。各成员通过 `bind_round(context)` 拿到
++  `context.member_dir("drift" / "decision" / "training" / "evaluation")` 存自己的跨轮数据。
++- 预算已用量存在 `/state/harness/budget.json`，跨轮累计，并记入每轮 CPU 时间与大模型 Token。
++- 回滚会真正选回早期产物：按决定里的 `target_checkpoint_sha256`，或从证据账本找当前模型的上一个版本；
++  没有可回滚的目标时保留当前模型并说明原因。详见 `docs/interface-contract.md` 第七节。
++
+ ### 官方协议入口
+ 
+ 本地验证 `describe` 与 `predict`：
+diff --git a/docs/interface-contract.md b/docs/interface-contract.md
+index 207014e..371b907 100644
+--- a/docs/interface-contract.md
++++ b/docs/interface-contract.md
+@@ -105,3 +105,58 @@ class ModelGateway(Protocol):
+ 
+ 正式运行不维护 `active-model.json`；它是平台的父产物。本地 store 只服务离线
+ 两阶段开发和测试。
++
++## 七、回合上下文与跨轮状态（正式路径）
++
++`Pipeline` 的四个方法签名不变。组件如果需要更多信息，可以实现一个**可选**方法：
++
++```python
++def bind_round(self, context: RoundContext) -> None: ...
++```
++
++`round_runner` 在每轮开始、调用 `evaluate` 之前，把上下文交给 pipeline 和 evaluator（有这个方法才调用）。
++`RoundContext`（`zhixun_harness/round_state.py`）包含：
++
++| 字段 | 内容 |
++| --- | --- |
++| `dataset_key` / `round_index` | 数据集代号与轮次 |
++| `active` | 当前模型（父检查点）的 `ActiveModel` |
++| `parent_dir` | 父产物挂载目录（正式为 `/previous`），可读检查点 |
++| `eval_bundle` | 本轮验证集 `StageBundle` |
++| `history` | `rnd.history()` 的记录 |
++| `artifacts` | 平台本轮提供的本数据集早期产物回执 |
++| `limits` | `rnd.limits` |
++| `member_dir(name)` | 本成员的跨轮目录 |
++
++### 每个成员自己的状态目录
++
++`context.member_dir(name)` 返回 `/state` 可写副本里的 `members/<name>/`。目录里已有上一轮存下的
++文件，本轮可以读，也可以改写；本轮结束时由成员 1 统一保存。建议的名字：
++
++| 名字 | 成员 | 例子 |
++| --- | --- | --- |
++| `drift` | 成员 2 | 参考画像、上一阶段的特征分布 |
++| `decision` | 成员 3 | 提示词版本、上一轮的决定摘要 |
++| `training` | 成员 4 | 优化器状态、学习率调度 |
++| `evaluation` | 成员 5 | 历史最好成绩、SwanLab 运行号 |
++
++**限制**：整个 `/state` 每次最多 64 个文件、512MiB（以 `rnd.limits` 为准）。超出时在保存前报
++`StageDataError` 并列出最占地方的目录。建议每个成员只放少量文件，持续增长的数据追加到同一个文件里。
++本轮失败时不会保存，下一轮看到的仍是上一次成功保存的状态。
++
++### 预算跨轮累计
++
++`BudgetState` 的已用量（`cpu_seconds`、`tokens`、`label_quota`、`stages`）存在
++`harness/budget.json`，每轮开始时读回，不再每轮清零。每轮结束时记入本轮的 CPU 时间和经
++`RoundModelGateway` 调用大模型的 Token（取平台回执里的 `usage`）。直接用 `rnd.transport()` 的调用
++不会被计入。`budget.exhausted()` 列出已经用完的上限；上限为 0 的 cpu/tokens/labels 视为未设置。
++
++### 回滚
++
++`Decision.action == "rollback"`，或 `Evaluation.gate == "rollback"` 时：
++
++1. 有 `params.target_checkpoint_sha256` 就找该检查点对应的早期产物；
++2. 否则从证据账本找当前父模型是从哪个产物升级来的，选回那个产物。
++
++目标必须出现在平台本轮的 `artifacts` 里，且回执校验通过，然后通过 `rnd.finish(selected_artifact_id=…)`
++选回。找不到可回滚的目标时保留父模型（`final_action = "keep"`），原因写进证据和 `reason`。
+diff --git a/tests/round_state_submission.py b/tests/round_state_submission.py
+new file mode 100644
+index 0000000..3001eb7
+--- /dev/null
++++ b/tests/round_state_submission.py
+@@ -0,0 +1,36 @@
++"""Test-only submission: fake pipeline that can force a rollback and uses a member slot."""
++
++import json
++import os
++import uuid
++
++from zhixun_harness.contracts import Decision
++from zhixun_harness.fakes import FakePipeline, RoundModelGateway
++from zhixun_harness.round_runner import predict, run_round  # noqa: F401  (predict re-exported)
++
++
++class SlotPipeline(FakePipeline):
++    context = None
++
++    def bind_round(self, context):
++        self.context = context
++        slot = context.member_dir("drift")
++        counter = slot / "rounds_seen.json"
++        seen = json.loads(counter.read_text()) if counter.is_file() else {"rounds": []}
++        seen["rounds"].append(context.round_index)
++        counter.write_text(json.dumps(seen))
++
++    def decide(self, diagnosis, history, budget):
++        decision = super().decide(diagnosis, history, budget)   # keeps the real model call
++        if os.environ.get("ZH_TEST_DECIDE") != "rollback":
++            return decision
++        return Decision(
++            decision_id=f"dec-{uuid.uuid4()}", task_id=diagnosis.task_id, stage_id=diagnosis.stage_id,
++            attempt_id=diagnosis.attempt_id, based_on=diagnosis.diagnosis_id, action="rollback",
++            params={}, rationale="test: roll back to the previous model",
++            estimated_cost={"cpu_seconds": 0, "tokens": 0, "label_quota": 0},
++        )
++
++
++def train(rnd):
++    return run_round(rnd, pipeline=SlotPipeline(RoundModelGateway(rnd)))
+diff --git a/tests/test_round_protocol.py b/tests/test_round_protocol.py
+index 0b78408..dcfe69e 100644
+--- a/tests/test_round_protocol.py
++++ b/tests/test_round_protocol.py
+@@ -155,13 +155,14 @@ def build_start(round_index: int, state_path: str | None = None) -> dict:
+     }
+ 
+ 
+-def run_train(start: dict, tmp_path: Path) -> Host:
++def run_train(start: dict, tmp_path: Path, submission: str = "contest_submission", extra_env: dict | None = None) -> Host:
+     tmp_path.mkdir(parents=True, exist_ok=True)
+     env = dict(os.environ)
+     env.update({
+         "PYTHONPATH": str(ROOT),
+-        "CONTEST_SUBMISSION": "contest_submission",
++        "CONTEST_SUBMISSION": submission,
+         "CONTEST_WORK": str(tmp_path / "work"),
++        **(extra_env or {}),
+     })
+     process = subprocess.Popen(
+         [sys.executable, str(ROOT / "app" / "harness.py"), "train"],
+@@ -256,3 +257,72 @@ def test_evidence_chain_continues_across_rounds(tmp_path):
+     assert entries[1]["prev_sha256"] == entries[0]["entry_sha256"]
+     assert entries[1]["checks"]["ledger_chain_ok"] is True
+     assert entries[1]["checks"]["previous_rounds"] == 1
++
++
++def _write_state(files: dict, target: Path) -> str:
++    for path, data in files.items():
++        out = target / path
++        out.parent.mkdir(parents=True, exist_ok=True)
++        out.write_bytes(data)
++    return str(target)
++
++
++def _receipt(artifact_id: str, content: bytes) -> dict:
++    files = [{"path": "checkpoint.npz", "sha256": "sha256:" + __import__("hashlib").sha256(content).hexdigest(),
++              "size_bytes": len(content)}]
++    artifact = {"checkpoint_paths": ["checkpoint.npz"], "code_paths": [], "predict_argv": []}
++    encoded = json.dumps({"files": files, "artifact": artifact}, sort_keys=True, separators=(",", ":")).encode()
++    return {"artifact_id": artifact_id, "files": files, "artifact": artifact,
++            "artifact_sha256": "sha256:" + __import__("hashlib").sha256(encoded).hexdigest()}
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_rollback_selects_the_previous_artifact(tmp_path):
++    sub = "tests.round_state_submission"
++    # round 2: parent-1 -> promote model-2
++    first = run_train(build_start(2), tmp_path / "r1", submission=sub)
++    state_files = first.uploaded("state")[0]
++    promoted = first.uploaded("candidate")[0]["checkpoint.npz"]
++    original = (PACKAGE / "checkpoint.npz").read_bytes()
++
++    # round 3: parent is model-2; the platform offers both artifacts; the decision is rollback
++    start = build_start(3, state_path=_write_state(state_files, tmp_path / "state1"))
++    start["parent_checkpoint_sha256"] = "sha256:" + __import__("hashlib").sha256(promoted).hexdigest()
++    start["parent_artifact"] = {**_receipt("model-2", promoted)}
++    start["artifacts"] = [_receipt("parent-1", original), _receipt("model-2", promoted)]
++    second = run_train(start, tmp_path / "r2", submission=sub, extra_env={"ZH_TEST_DECIDE": "rollback"})
++
++    assert second.record["selected_artifact_id"] == "parent-1"
++    entry = _ledger(second.uploaded("state")[0])[-1]
++    assert entry["record"]["final_action"] == "rollback"
++    assert entry["record"]["active_after_sha256"] == "sha256:" + __import__("hashlib").sha256(original).hexdigest()
++    assert entry["rollback"]["resolved_by"] == "ledger"
++    assert "rolled back to parent-1" in second.record["reason"]
++    assert second.candidate_requests == 0
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_rollback_without_earlier_model_keeps_parent_and_says_why(tmp_path):
++    host = run_train(build_start(2), tmp_path, submission="tests.round_state_submission",
++                     extra_env={"ZH_TEST_DECIDE": "rollback"})
++    assert host.record["selected_artifact_id"] == "parent-1"
++    entry = _ledger(host.uploaded("state")[0])[-1]
++    assert entry["record"]["final_action"] == "keep"
++    assert entry["rollback"]["artifact_id"] is None and entry["rollback"]["problem"]
++    assert "rollback not possible" in host.record["reason"]
++
++
++@pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")
++def test_budget_and_member_slots_persist_across_rounds(tmp_path):
++    sub = "tests.round_state_submission"
++    first = run_train(build_start(2), tmp_path / "r1", submission=sub)
++    s1 = first.uploaded("state")[0]
++    second = run_train(build_start(3, state_path=_write_state(s1, tmp_path / "state1")),
++                       tmp_path / "r2", submission=sub)
++    s2 = second.uploaded("state")[0]
++
++    b1 = json.loads(s1["harness/budget.json"])["used"]
++    b2 = json.loads(s2["harness/budget.json"])["used"]
++    assert (b1["stages"], b2["stages"]) == (1, 2)          # no longer reset every round
++    assert b2["cpu_seconds"] > b1["cpu_seconds"] > 0
++    assert json.loads(s2["members/drift/rounds_seen.json"]) == {"rounds": [2, 3]}
+diff --git a/tests/test_round_state.py b/tests/test_round_state.py
+new file mode 100644
+index 0000000..a8efe68
+--- /dev/null
++++ b/tests/test_round_state.py
+@@ -0,0 +1,82 @@
++"""Cross-round budget, member slots and rollback target resolution."""
++
++import hashlib
++import json
++
++import pytest
++
++from zhixun_harness.budget import BudgetState
++from zhixun_harness.errors import StageDataError
++from zhixun_harness.round_state import RoundState, resolve_rollback
++
++
++def receipt(artifact_id, content: bytes):
++    files = [{"path": "checkpoint.npz", "sha256": "sha256:" + hashlib.sha256(content).hexdigest(),
++              "size_bytes": len(content)}]
++    artifact = {"checkpoint_paths": ["checkpoint.npz"], "code_paths": [], "predict_argv": []}
++    encoded = json.dumps({"files": files, "artifact": artifact}, sort_keys=True, separators=(",", ":")).encode()
++    return {"artifact_id": artifact_id, "files": files, "artifact": artifact,
++            "artifact_sha256": "sha256:" + hashlib.sha256(encoded).hexdigest()}
++
++
++def promotion(parent_id, selected_id):
++    return {"selected_artifact_id": selected_id, "platform": {"parent_artifact_id": parent_id},
++            "record": {"final_action": "promote"}}
++
++
++def test_budget_carries_over_and_books_usage(tmp_path):
++    state = RoundState(tmp_path)
++    budget = state.load_budget({"cpu_seconds": 100, "tokens": None, "max_stages": 3})
++    budget.begin_stage()
++    budget.record_usage(cpu_seconds=60, tokens=500)
++    state.save_budget(budget)
++
++    again = RoundState(tmp_path).load_budget({"cpu_seconds": 100, "tokens": None, "max_stages": 3})
++    assert (again.stages, again.cpu_seconds, again.tokens) == (1, 60.0, 500)
++    again.begin_stage()
++    again.record_usage(cpu_seconds=50)             # booking never raises ...
++    assert "cpu_seconds" in again.exhausted()      # ... but the next round can see it is used up
++    assert again.remaining()["cpu_seconds"] == 0
++
++
++def test_untouched_zero_limit_is_not_exhausted():
++    budget = BudgetState.from_config({"label_quota": 0})
++    assert "label_quota" not in budget.exhausted()
++
++
++def test_member_slots_and_size_check(tmp_path):
++    state = RoundState(tmp_path)
++    assert state.member_dir("drift") == tmp_path / "members" / "drift"
++    with pytest.raises(StageDataError):
++        state.member_dir("../escape")
++    for i in range(65):
++        (state.member_dir("drift") / f"f{i}.txt").write_text("x")
++    with pytest.raises(StageDataError, match="members/drift"):
++        state.check_limits()
++
++
++def test_rollback_goes_to_model_before_current_parent():
++    artifacts = [receipt("m1", b"one"), receipt("m2", b"two"), receipt("m3", b"three")]
++    ledger = [promotion("m1", "m2"), promotion("m2", "m3")]
++    target = resolve_rollback(parent_artifact_id="m3", artifacts=artifacts, ledger=ledger)
++    assert target.artifact_id == "m2" and target.resolved_by == "ledger"
++    assert target.checkpoint_sha256 == "sha256:" + hashlib.sha256(b"two").hexdigest()
++
++
++def test_rollback_to_explicit_checkpoint():
++    artifacts = [receipt("m1", b"one"), receipt("m2", b"two")]
++    sha = "sha256:" + hashlib.sha256(b"one").hexdigest()
++    target = resolve_rollback(parent_artifact_id="m2", artifacts=artifacts, ledger=[], target_sha256=sha)
++    assert (target.artifact_id, target.resolved_by) == ("m1", "decision_param")
++
++
++def test_rollback_refuses_unknown_or_tampered_targets():
++    ledger = [promotion("m1", "m2")]
++    nothing = resolve_rollback(parent_artifact_id="m2", artifacts=[receipt("m2", b"two")], ledger=ledger)
++    assert nothing.artifact_id is None and "not offered" in nothing.problem
++    bad = receipt("m1", b"one")
++    bad["files"][0]["size_bytes"] += 1               # receipt no longer matches its digest
++    tampered = resolve_rollback(parent_artifact_id="m2", artifacts=[bad], ledger=ledger)
++    assert tampered.artifact_id is None
++    first_round = resolve_rollback(parent_artifact_id="m1", artifacts=[receipt("m1", b"one")], ledger=[])
++    assert first_round.artifact_id is None and "no promotion" in first_round.problem
+diff --git a/zhixun_harness/budget.py b/zhixun_harness/budget.py
+index 11bceae..9ff54ca 100644
+--- a/zhixun_harness/budget.py
++++ b/zhixun_harness/budget.py
+@@ -94,6 +94,42 @@ class BudgetState:
+         self.check_labels(labels)
+         self.label_quota += labels
+ 
++    # -- cross-round persistence and after-the-fact accounting -----------------
++    USED_FIELDS = ("cpu_seconds", "tokens", "label_quota", "stages")
++
++    def restore_used(self, used: Mapping | None) -> "BudgetState":
++        """Carry usage over from the previous round (``to_dict()["used"]``)."""
++        if not used:
++            return self
++        for key in self.USED_FIELDS:
++            value = used.get(key, 0)
++            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
++                raise ConfigError(f"persisted budget.used.{key} must be a non-negative number")
++            setattr(self, key, int(value) if key != "cpu_seconds" else float(value))
++        return self
++
++    def record_usage(self, *, cpu_seconds: float = 0.0, tokens: int = 0):
++        """Book usage that has already happened.  Never raises: the work is done, and
++        the next round sees the total through ``remaining()`` / ``exhausted()``."""
++        if cpu_seconds < 0 or tokens < 0:
++            raise ConfigError("usage deltas must be non-negative")
++        self.cpu_seconds += float(cpu_seconds)
++        self.tokens += int(tokens)
++
++    def exhausted(self) -> list[str]:
++        """Names of limits that are already used up."""
++        out = []
++        for name, used in (("cpu_seconds", self.cpu_seconds), ("tokens", self.tokens),
++                           ("label_quota", self.label_quota), ("max_stages", self.stages)):
++            limit = self.limits.get(name)
++            # cpu/tokens/labels: a limit of 0 means "not configured yet" (configs ship
++            # tokens=0 until the team picks a real cap), so it never reports as used up.
++            if limit is None or (limit == 0 and name != "max_stages"):
++                continue
++            if used >= limit:
++                out.append(name)
++        return out
++
+     def remaining(self) -> dict:
+         def left(used, limit):
+             return None if limit is None else max(0, limit - used)
+diff --git a/zhixun_harness/fakes.py b/zhixun_harness/fakes.py
+index 7c9f14c..2b6ba63 100644
+--- a/zhixun_harness/fakes.py
++++ b/zhixun_harness/fakes.py
+@@ -42,6 +42,7 @@ class RoundModelGateway:
+ 
+     def __init__(self, rnd):
+         self.rnd = rnd
++        self.tokens_used = 0   # summed from ``usage`` in platform receipts, for the budget
+ 
+     @property
+     def call_ids(self):
+@@ -53,6 +54,13 @@ class RoundModelGateway:
+ 
+     def call(self, messages: list[dict], **options) -> ModelReceipt:
+         receipt = self.rnd.model(messages, **options)
++        usage = receipt.response.get("usage") if isinstance(receipt.response, dict) else None
++        if isinstance(usage, dict):
++            total = usage.get("total_tokens")
++            if not isinstance(total, int):
++                total = sum(v for k, v in usage.items()
++                            if k in ("prompt_tokens", "completion_tokens") and isinstance(v, int))
++            self.tokens_used += max(int(total), 0)
+         return ModelReceipt(receipt.call_id, receipt.text, receipt.response)
+ 
+ 
+diff --git a/zhixun_harness/pipeline.py b/zhixun_harness/pipeline.py
+index c411fec..5c7244f 100644
+--- a/zhixun_harness/pipeline.py
++++ b/zhixun_harness/pipeline.py
+@@ -46,6 +46,11 @@ class Pipeline(Protocol):
+     ) -> Evaluation: ...
+ 
+ 
++# Optional, for any Pipeline / Evaluator: ``bind_round(self, context: RoundContext)``.
++# round_runner calls it once per round before ``evaluate``; ``context.member_dir(name)``
++# is the member's cross-round state directory.  See docs/interface-contract.md §七.
++
++
+ class Evaluator(Protocol):
+     def evaluate(self, model: ActiveModel, bundle: StageBundle) -> dict[str, float]: ...
+ 
+diff --git a/zhixun_harness/round_runner.py b/zhixun_harness/round_runner.py
+index 5d2b467..8ae01ac 100644
+--- a/zhixun_harness/round_runner.py
++++ b/zhixun_harness/round_runner.py
+@@ -14,12 +14,12 @@ import time
+ import uuid
+ from pathlib import Path
+ 
+-from .budget import BudgetState
+ from . import evidence as ev
+ from .codec import bind_stage, normalize_stage
+ from .config import HarnessConfig
+ from .contracts import ActiveModel, StageRecord, canonical_json, now_utc
+ from .hashing import sha256_bytes
++from .round_state import RoundContext, RoundState, resolve_rollback
+ from .errors import StageDataError
+ from .fakes import FakeEvaluator, FakePipeline, FakePredictor, RoundModelGateway
+ from .sources import WorkspaceV2Source
+@@ -51,17 +51,23 @@ def _active_from_round(rnd) -> ActiveModel:
+     )
+ 
+ 
+-def _save_state(rnd, payload: dict, entry: dict | None = None):
+-    work = _work_dir()
+-    destination = work / f"state-{uuid.uuid4().hex[:12]}"
+-    state = rnd.state_workspace(destination)
++def _save_state(rnd, state: RoundState, payload: dict, entry: dict | None = None):
++    """Write evidence and summary into the round's state copy, then persist it once."""
+     if entry is not None:
+-        ev.append_entry(state, entry)
+-    (state / "round.json").write_text(
++        ev.append_entry(state.root, entry)
++    (state.root / "round.json").write_text(
+         json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+         encoding="utf-8",
+     )
+-    return rnd.save_state(state)
++    state.check_limits(getattr(rnd, "limits", None))
++    return rnd.save_state(state.root)
++
++
++def _bind(component, context: RoundContext):
++    """Give a member component the round context if it asks for it."""
++    hook = getattr(component, "bind_round", None)
++    if callable(hook):
++        hook(context)
+ 
+ 
+ def _previous_evidence(rnd) -> tuple[list[dict], bool, str | None]:
+@@ -103,16 +109,33 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+             descriptor.stage_id + "-validation",
+         )
+ 
++    started = time.monotonic()
++    cpu_started = time.process_time()
++    previous_entries, ledger_ok, ledger_problem = _previous_evidence(rnd)
++    # Writable copy of /state, opened now so members can read previous rounds and
++    # write their own slots; saved once at the end of the round.
++    state = RoundState.open(rnd, _work_dir())
++    budget = state.load_budget(config.budget)       # usage carried over from earlier rounds
++    budget.begin_stage()
++
+     gateway = RoundModelGateway(rnd)
+     pipeline = pipeline or FakePipeline(gateway, config.gate)
+     evaluator = evaluator or FakeEvaluator()
+-    budget = BudgetState.from_config(config.budget)
+-    budget.begin_stage()
+-
+-    started = time.monotonic()
+-    previous_entries, ledger_ok, ledger_problem = _previous_evidence(rnd)
+     active = _active_from_round(rnd)
+     history_records = list(rnd.history())
++    context = RoundContext(
++        dataset_key=str(rnd.dataset_key),
++        round_index=int(rnd.round_index),
++        state=state,
++        active=active,
++        parent_dir=Path(getattr(rnd.parent, "root", "/previous")),
++        eval_bundle=eval_bundle,
++        history=history_records,
++        artifacts=list(getattr(rnd, "artifacts", []) or []),
++        limits=dict(getattr(rnd, "limits", {}) or {}),
++    )
++    _bind(pipeline, context)
++    _bind(evaluator, context)
+     current = evaluator.evaluate(active, eval_bundle or bundle)
+     diagnosis = pipeline.diagnose(bundle, current, budget)
+     decision = pipeline.decide(diagnosis, history_records, budget)
+@@ -123,8 +146,28 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+     selected_artifact_id = str(rnd.parent.artifact_id)
+     final_action = decision.action
+     active_after = active.checkpoint_sha256
+-
+-    if decision.action not in ("no_update", "rollback"):
++    rollback = None
++
++    def roll_back(target_sha256=None):
++        """Select the earlier artifact; fall back to keeping the parent if there is none."""
++        nonlocal selected_artifact_id, final_action, active_after, rollback
++        rollback = resolve_rollback(
++            parent_artifact_id=str(rnd.parent.artifact_id),
++            artifacts=context.artifacts,
++            ledger=previous_entries,
++            target_sha256=target_sha256,
++        )
++        if rollback.artifact_id is None:
++            final_action = "keep"
++            print("rollback requested but not possible: " + str(rollback.problem), file=sys.stderr)
++            return
++        selected_artifact_id = rollback.artifact_id
++        active_after = rollback.checkpoint_sha256
++        final_action = "rollback"
++
++    if decision.action == "rollback":
++        roll_back(decision.params.get("target_checkpoint_sha256"))
++    elif decision.action != "no_update":
+         budget.begin_candidate()
+         candidate = pipeline.train_candidate(bundle, decision, active, budget)
+         if candidate is None:
+@@ -170,9 +213,16 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+             selected_artifact_id = submitted["artifact_id"]
+             final_action = "promote"
+             active_after = written_sha256
++        elif evaluation.gate == "rollback":
++            roll_back()
+         else:
+             final_action = "keep"
+ 
++    # Book this round's usage before it is recorded and persisted.
++    budget.record_usage(cpu_seconds=time.process_time() - cpu_started,
++                        tokens=getattr(gateway, "tokens_used", 0))
++    state.save_budget(budget)
++
+     record = StageRecord(
+         record_id=f"rec-{uuid.uuid4()}",
+         run_id=str(getattr(rnd, "frame", {}).get("run_id") or "platform"),
+@@ -219,6 +269,10 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+         selected_artifact_id=selected_artifact_id,
+         model_call_ids=list(rnd.call_ids),
+         budget=budget.to_dict(),
++        rollback=None if rollback is None else {
++            "requested_by": "decision" if decision.action == "rollback" else "evaluation_gate",
++            **rollback.to_dict(),
++        },
+         checks={
+             "ledger_chain_ok": ledger_ok,
+             "ledger_problem": ledger_problem,
+@@ -228,7 +282,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+         },
+     ), previous_entries)
+ 
+-    state_sha256 = _save_state(rnd, {
++    state_sha256 = _save_state(rnd, state, {
+         "round_index": int(rnd.round_index),
+         "dataset_key": str(rnd.dataset_key),
+         "final_action": final_action,
+@@ -246,16 +300,23 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
+         "active_after_sha256": record.active_after_sha256,
+         "evidence_entry_sha256": entry["entry_sha256"],
+         "evidence_ledger": f"{ev.EVIDENCE_DIR}/{ev.LEDGER_NAME}",
++        "budget_used": budget.to_dict()["used"],
++        "budget_exhausted": budget.exhausted(),
+     }, entry)
+     print(json.dumps({"evidence": entry["entry_sha256"], "record_id": record.record_id,
+                       "final_action": final_action, "state_sha256": state_sha256,
+                       "ledger_chain_ok": ledger_ok}, ensure_ascii=False), file=sys.stderr)
+ 
+     # The platform keeps ``reason``; the evidence line links its record to our ledger entry.
++    rationale = decision.rationale
++    if rollback is not None and rollback.artifact_id is None:
++        rationale = f"[rollback not possible, kept parent: {rollback.problem}]\n{rationale}"
++    elif rollback is not None:
++        rationale = f"[rolled back to {rollback.artifact_id} ({rollback.resolved_by})]\n{rationale}"
+     reason = _with_evidence_line(
+-        decision.rationale,
+-        f"[evidence] entry={entry['entry_sha256']} record={record.record_id} "
+-        f"data={bundle.canonical_sha256}",
++        rationale,
++        f"[evidence] final={final_action} entry={entry['entry_sha256']} "
++        f"record={record.record_id} data={bundle.canonical_sha256}",
+     )
+     rnd.finish(
+         selected_artifact_id=selected_artifact_id,
+diff --git a/zhixun_harness/round_state.py b/zhixun_harness/round_state.py
+new file mode 100644
+index 0000000..5eae394
+--- /dev/null
++++ b/zhixun_harness/round_state.py
+@@ -0,0 +1,206 @@
++"""Cross-round state and rollback for the official ``workspace.v2`` path.
++
++The platform keeps exactly one directory between rounds: whatever the previous
++round passed to ``rnd.save_state``.  ``round_runner`` opens a writable copy of it
++at the *start* of the round (``RoundState.open``), lets every member read and
++write its own sub-directory during the round, and saves the whole copy once at
++the end.  Layout::
++
++    harness/budget.json        cumulative BudgetState.used (member 1)
++    members/<name>/            free space for one member, e.g. members/drift/
++    evidence/rounds.jsonl      hash-chained evidence (zhixun_harness.evidence)
++    round.json                 summary of the latest round
++
++If a round fails before the save, nothing is written and the next round starts
++from the previous state again.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import re
++import uuid
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Mapping, Sequence
++
++from .budget import BudgetState
++from .contracts import ActiveModel, StageBundle
++from .errors import StageDataError
++
++BUDGET_FILE = "harness/budget.json"
++MEMBERS_DIR = "members"
++# Recommended member directory names; any short slug is accepted.
++MEMBER_NAMES = {"drift": "成员 2", "decision": "成员 3", "training": "成员 4", "evaluation": "成员 5"}
++STATE_FILE_LIMIT = 64                  # SDK: one state upload holds at most 64 files
++STATE_BYTE_LIMIT = 512 * 1024 * 1024   # SDK default; the platform may lower it via rnd.limits
++_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
++
++
++@dataclass
++class RoundState:
++    """Writable copy of ``/state`` for the current round."""
++
++    root: Path
++
++    @classmethod
++    def open(cls, rnd, work_dir: Path) -> "RoundState":
++        destination = Path(work_dir) / f"state-{uuid.uuid4().hex[:12]}"
++        return cls(Path(rnd.state_workspace(destination)))
++
++    # -- member slots ----------------------------------------------------------
++    def member_dir(self, name: str) -> Path:
++        """Directory a member may read (previous rounds) and write (this round)."""
++        if not isinstance(name, str) or not _SLUG.match(name):
++            raise StageDataError(f"invalid member state name: {name!r}")
++        path = self.root / MEMBERS_DIR / name
++        path.mkdir(parents=True, exist_ok=True)
++        return path
++
++    # -- budget ----------------------------------------------------------------
++    def load_budget(self, config_budget: Mapping | None) -> BudgetState:
++        budget = BudgetState.from_config(config_budget)
++        path = self.root / BUDGET_FILE
++        if path.is_file():
++            try:
++                saved = json.loads(path.read_text(encoding="utf-8"))
++            except ValueError as exc:
++                raise StageDataError(f"{BUDGET_FILE} is not valid JSON") from exc
++            budget.restore_used(saved.get("used"))
++        return budget
++
++    def save_budget(self, budget: BudgetState):
++        path = self.root / BUDGET_FILE
++        path.parent.mkdir(parents=True, exist_ok=True)
++        data = budget.to_dict()
++        data["used"].pop("candidates", None)        # per-round counter, not carried over
++        path.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
++                        encoding="utf-8")
++
++    # -- limits ----------------------------------------------------------------
++    def check_limits(self, limits: Mapping | None = None):
++        """Fail with a readable message before the SDK rejects an oversized state."""
++        limits = limits or {}
++        max_bytes = min(int(limits.get("state_bytes", STATE_BYTE_LIMIT)),
++                        int(limits.get("state_upload_bytes_per_round", STATE_BYTE_LIMIT)))
++        files = [item for item in self.root.rglob("*") if item.is_file()]
++        total = sum(item.stat().st_size for item in files)
++        if len(files) > STATE_FILE_LIMIT or total > max_bytes:
++            by_top: dict[str, list[int]] = {}
++            for item in files:
++                top = "/".join(item.relative_to(self.root).parts[:2])
++                entry = by_top.setdefault(top, [0, 0])
++                entry[0] += 1
++                entry[1] += item.stat().st_size
++            worst = sorted(by_top.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))[:5]
++            raise StageDataError(
++                f"state too large: {len(files)} files / {total} bytes "
++                f"(limit {STATE_FILE_LIMIT} files / {max_bytes} bytes); largest: "
++                + ", ".join(f"{name} ({n} files, {b} bytes)" for name, (n, b) in worst))
++
++
++@dataclass(frozen=True)
++class RoundContext:
++    """Everything a member may need beyond the Pipeline arguments.
++
++    Passed once per round to ``pipeline.bind_round(context)`` and
++    ``evaluator.bind_round(context)`` when those methods exist.
++    """
++
++    dataset_key: str
++    round_index: int
++    state: RoundState
++    active: ActiveModel
++    parent_dir: Path                      # mounted parent artifact (official: /previous)
++    eval_bundle: StageBundle | None
++    history: Sequence[Mapping]
++    artifacts: Sequence[Mapping]           # earlier artifacts of this dataset (platform receipts)
++    limits: Mapping = field(default_factory=dict)
++
++    def member_dir(self, name: str) -> Path:
++        return self.state.member_dir(name)
++
++
++# ---------------------------------------------------------------------------- rollback
++
++def receipt_ok(receipt: Mapping) -> bool:
++    """Same integrity check ``rnd.restore_artifact`` does, without any RPC."""
++    manifest, descriptor = receipt.get("files"), receipt.get("artifact")
++    if not isinstance(manifest, list) or not isinstance(descriptor, dict):
++        return False
++    try:
++        encoded = json.dumps({"files": manifest, "artifact": descriptor}, allow_nan=False,
++                             sort_keys=True, separators=(",", ":")).encode()
++    except (TypeError, ValueError):
++        return False
++    return "sha256:" + hashlib.sha256(encoded).hexdigest() == receipt.get("artifact_sha256")
++
++
++def checkpoint_sha256(receipt: Mapping) -> str | None:
++    """Digest of the first declared checkpoint file of a platform receipt."""
++    descriptor = receipt.get("artifact") or {}
++    paths = descriptor.get("checkpoint_paths") or []
++    for item in receipt.get("files") or []:
++        if paths and item.get("path") == paths[0]:
++            digest = str(item.get("sha256", ""))
++            return digest if digest.startswith("sha256:") else "sha256:" + digest
++    return None
++
++
++@dataclass(frozen=True)
++class RollbackTarget:
++    artifact_id: str | None
++    checkpoint_sha256: str | None
++    resolved_by: str | None               # "decision_param" | "ledger" | None
++    problem: str | None = None
++
++    def to_dict(self) -> dict:
++        return {"artifact_id": self.artifact_id, "checkpoint_sha256": self.checkpoint_sha256,
++                "resolved_by": self.resolved_by, "problem": self.problem}
++
++
++def resolve_rollback(*, parent_artifact_id: str, artifacts: Sequence[Mapping],
++                     ledger: Sequence[Mapping], target_sha256: str | None = None) -> RollbackTarget:
++    """Pick the artifact to go back to.
++
++    1. ``target_sha256`` (``Decision.params.target_checkpoint_sha256``) if given;
++    2. otherwise the model that was active before the current parent was promoted,
++       read from the evidence ledger.
++
++    The target must be offered by the platform in this round's ``artifacts`` and its
++    receipt must verify; otherwise no rollback happens and ``problem`` says why.
++    """
++    usable = {}
++    for receipt in artifacts:
++        artifact_id = receipt.get("artifact_id")
++        if not artifact_id or artifact_id == parent_artifact_id:
++            continue
++        if not receipt_ok(receipt):
++            continue
++        usable[str(artifact_id)] = checkpoint_sha256(receipt)
++
++    if target_sha256:
++        wanted = target_sha256 if target_sha256.startswith("sha256:") else "sha256:" + target_sha256
++        hits = [aid for aid, sha in usable.items() if sha == wanted]
++        if len(hits) == 1:
++            return RollbackTarget(hits[0], wanted, "decision_param")
++        return RollbackTarget(None, None, None,
++                              f"no unique earlier artifact with checkpoint {wanted} "
++                              f"({len(hits)} matches among {len(usable)} offered)")
++
++    previous_id = None
++    for entry in reversed(list(ledger)):
++        record = entry.get("record") or {}
++        if entry.get("selected_artifact_id") == parent_artifact_id and record.get("final_action") == "promote":
++            previous_id = (entry.get("platform") or {}).get("parent_artifact_id")
++            break
++    if previous_id is None:
++        return RollbackTarget(None, None, None,
++                              "evidence ledger has no promotion of the current parent; "
++                              "nothing earlier to roll back to")
++    if previous_id not in usable:
++        return RollbackTarget(None, None, None,
++                              f"previous artifact {previous_id} is not offered by the platform "
++                              "this round or its receipt does not verify")
++    return RollbackTarget(previous_id, usable[previous_id], "ledger")
+diff --git "a/\345\267\262\345\256\214\346\210\220.md" "b/\345\267\262\345\256\214\346\210\220.md"
+index 79ca4bb..0c11b3f 100644
+--- "a/\345\267\262\345\256\214\346\210\220.md"
++++ "b/\345\267\262\345\256\214\346\210\220.md"
+@@ -15,6 +15,7 @@
+ 
+ - 2026-11-19：SDK 升级到 1.0.4（分块上传）。测试宿主补上 `chunked-v1` 上传帧，`python -m pytest -q` 全部通过
+ - 2026-11-19：正式路径保存证据。`/state/evidence/rounds.jsonl` 哈希链记录每轮数据哈希、诊断、决策、候选、评测和 StageRecord；候选附 `provenance.json`；`python -m pytest -q`：**47 passed**
++- 2026-11-19：正式路径补全「处理下一批」：回滚真正选回早期产物；预算跨轮累计并记入 CPU/Token；各成员有 `members/<name>/` 跨轮目录（`bind_round` 上下文）；`python -m pytest -q`：**56 passed**
+ 
+ - `python -m pytest -q`：**41 passed**
+ - 本地两阶段闭环：`stage-01 → stage-02`，生成 `active-model.json`、`bundle.json`、`diagnosis.json`、`decision.json`、`evaluation.json`、`record.json`、`events.jsonl`
+-- 
+2.43.0
+
