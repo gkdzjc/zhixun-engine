@@ -1,5 +1,4 @@
 """Real SDK + real baseline diagnostics; simulated host/model, no network or training charges."""
-import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +9,7 @@ from contest_harness.errors import HarnessError as SDKError
 from zhixun_harness.round_runner import run_round
 from zhixun_harness.config import load_config
 from zhixun_harness.official import OfficialPredictor
-from tests.test_round_protocol import build_start, PACKAGE
+from tests.test_round_protocol import MemoryWriter, PACKAGE, WorkspaceHost, build_start
 
 
 def round_object(index, state_path=None, decision=None):
@@ -19,19 +18,17 @@ def round_object(index, state_path=None, decision=None):
     if state_path:
         start["state_path"] = str(state_path)
     answer = json.dumps(decision or {"action": "no_update", "params": {}, "rationale": "训练模块尚未注册，保留父模型。"}, ensure_ascii=False)
-    replies = [
-        {"type": "history_response", "id": 0, "records": []},
-        {"type": "model_response", "id": 1, "call_id": f"real-sdk-test-{index}",
-         "response": {"choices": [{"message": {"content": answer}}], "usage": {"total_tokens": 200}}},
-        {"type": "state_response", "id": 2, "state_sha256": "sha256:" + "11" * 32},
-        {"type": "round_ack", "accepted": True},
-    ]
-    reader = io.StringIO("\n".join(json.dumps(row) for row in replies) + "\n")
-    writer = io.StringIO()
-    rnd = Round(start, reader, writer)
+    host = WorkspaceHost(
+        start,
+        model_content=answer,
+        call_id=f"real-sdk-test-{index}",
+        usage_tokens=200,
+    )
+    writer = MemoryWriter(host)
+    rnd = Round(start, writer.reader, writer)
     # Test-only mount redirection; ParentView.path still performs actual digest verification.
     rnd.parent.root = PACKAGE
-    return rnd, writer
+    return rnd, writer.output
 
 
 def test_two_sdk_rounds_persist_diagnosis_budget_and_audit(tmp_path, monkeypatch):
@@ -45,7 +42,12 @@ def test_two_sdk_rounds_persist_diagnosis_budget_and_audit(tmp_path, monkeypatch
     assert notes["current_src"] == "member2_validation"
     assert 0.6 < notes["current"] < 0.9
     frames = [json.loads(line) for line in output.getvalue().splitlines()]
-    assert [f["type"] for f in frames] == ["history_request", "model_request", "state_request", "round_complete"]
+    kinds = [frame["type"] for frame in frames]
+    assert kinds[:2] == ["history_request", "model_request"]
+    assert "upload_begin_request" in kinds
+    assert "upload_chunk_request" in kinds
+    assert "upload_finish_request" in kinds
+    assert kinds[-2:] == ["state_request", "round_complete"]
     assert frames[-1]["record"]["model_call_ids"] == ["real-sdk-test-1"]
     state_path = next((tmp_path / "work").glob("state-*"))
     rnd2, output2 = round_object(2, state_path)

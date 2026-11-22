@@ -8,14 +8,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /opt/zhixun
 
-COPY contest-harness-sdk-1.0.2.tar.gz /tmp/contest-harness-sdk-1.0.2.tar.gz
-RUN pip install --no-cache-dir /tmp/contest-harness-sdk-1.0.2.tar.gz
+COPY contest-harness-sdk-1.0.4.tar.gz /tmp/contest-harness-sdk-1.0.4.tar.gz
+RUN pip install --no-cache-dir /tmp/contest-harness-sdk-1.0.4.tar.gz
 
 COPY pyproject.toml /opt/zhixun/pyproject.toml
 COPY contest_submission.py /opt/zhixun/contest_submission.py
 COPY zhixun_harness /opt/zhixun/zhixun_harness
 COPY member2 /opt/zhixun/member2
 COPY member3 /opt/zhixun/member3
+COPY member4 /opt/zhixun/member4
 COPY member5 /opt/zhixun/member5
 COPY vendor /opt/zhixun/vendor
 COPY configs /app/configs

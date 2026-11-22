@@ -6,6 +6,9 @@ submission entry without needing the platform host.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
 import os
 import subprocess
@@ -31,12 +34,132 @@ def read_jsonl(path: Path, limit: int | None = None):
     return rows
 
 
-class Host:
-    def __init__(self, start: dict):
+class WorkspaceHost:
+    """In-memory implementation of the SDK 1.0.4 workspace host protocol."""
+
+    def __init__(self, start: dict, model_content: str = "ok", call_id: str = "call-1",
+                 usage_tokens: int | None = None):
         self.start = start
+        self.model_content = model_content
+        self.call_id = call_id
+        self.usage_tokens = usage_tokens
         self.record = None
         self.failure = None
         self.candidate_requests = 0
+        self.sequence = 0
+        self.uploads = {}
+
+    def reply(self, frame: dict) -> dict:
+        kind = frame.get("type")
+        if kind == "round_failed":
+            raise RuntimeError("participant failed: " + str(frame.get("error")))
+        if kind == "round_complete":
+            self.record = frame["record"]
+            return {"type": "round_ack", "accepted": True}
+        if frame.get("id") != self.sequence:
+            raise RuntimeError("rpc sequence mismatch")
+        self.sequence += 1
+
+        if kind == "history_request":
+            return {"type": "history_response", "id": frame["id"], "records": []}
+        if kind == "model_request":
+            response = {"choices": [{"message": {"content": self.model_content}}]}
+            if self.usage_tokens is not None:
+                response["usage"] = {"total_tokens": self.usage_tokens}
+            return {
+                "type": "model_response",
+                "id": frame["id"],
+                "call_id": self.call_id,
+                "response": response,
+            }
+        if kind == "upload_begin_request":
+            upload_id = str(len(self.uploads))
+            self.uploads[upload_id] = {
+                "kind": frame["kind"],
+                "files": {
+                    item["path"]: {
+                        "data": bytearray(),
+                        "size_bytes": item["size_bytes"],
+                        "sha256": item["sha256"],
+                    }
+                    for item in frame["files"]
+                },
+            }
+            return {"type": "upload_begin_response", "id": frame["id"], "upload_id": upload_id}
+        if kind == "upload_chunk_request":
+            upload = self.uploads.get(frame["upload_id"])
+            item = upload["files"].get(frame["path"]) if upload else None
+            if item is None:
+                raise RuntimeError("unknown upload path")
+            data = base64.b64decode(frame["data_base64"], validate=True)
+            if frame["offset"] != len(item["data"]):
+                raise RuntimeError("upload offset mismatch")
+            item["data"].extend(data)
+            return {"type": "upload_chunk_response", "id": frame["id"], "offset": len(item["data"])}
+        if kind == "upload_finish_request":
+            upload = self.uploads.get(frame["upload_id"])
+            if upload is None:
+                raise RuntimeError("unknown upload")
+            for item in upload["files"].values():
+                digest = "sha256:" + hashlib.sha256(item["data"]).hexdigest()
+                if len(item["data"]) != item["size_bytes"] or digest != item["sha256"]:
+                    raise RuntimeError("upload digest mismatch")
+            return {
+                "type": "upload_finish_response",
+                "id": frame["id"],
+                "upload_id": frame["upload_id"],
+            }
+        if kind == "state_request":
+            upload = self.uploads.get(frame.get("upload_id"))
+            if upload is None or upload["kind"] != "state":
+                raise RuntimeError("state upload missing")
+            return {"type": "state_response", "id": frame["id"],
+                    "state_sha256": "sha256:" + "11" * 32}
+        if kind == "candidate_request":
+            upload = self.uploads.get(frame.get("upload_id"))
+            if upload is None or upload["kind"] != "candidate":
+                raise RuntimeError("candidate upload missing")
+            self.candidate_requests += 1
+            return {
+                "type": "candidate_response",
+                "id": frame["id"],
+                "artifact_id": "model-2",
+                "summary": {"metrics": {}},
+            }
+        raise RuntimeError("unexpected frame " + str(kind))
+
+
+class MemoryWriter:
+    def __init__(self, host: WorkspaceHost):
+        self.host = host
+        self.reader = ReplyReader()
+        self.output = io.StringIO()
+
+    def write(self, text: str) -> int:
+        self.output.write(text)
+        for line in text.splitlines():
+            reply = self.host.reply(json.loads(line))
+            self.reader.feed(json.dumps(reply, ensure_ascii=False) + "\n")
+        return len(text)
+
+    def flush(self):
+        return None
+
+
+class ReplyReader:
+    def __init__(self):
+        self.lines = []
+
+    def feed(self, line: str):
+        self.lines.append(line)
+
+    def readline(self):
+        return self.lines.pop(0) if self.lines else ""
+
+
+class Host(WorkspaceHost):
+    def __init__(self, start: dict):
+        super().__init__(start)
 
     def serve(self, process):
         thread = threading.Thread(target=self._run, args=(process,), daemon=True)
@@ -47,45 +170,17 @@ class Host:
         try:
             process.stdin.write(json.dumps(self.start, ensure_ascii=False) + "\n")
             process.stdin.flush()
-            sequence = 0
             while True:
                 line = process.stdout.readline()
                 if not line:
                     raise RuntimeError("participant closed stdout: " + process.stderr.read())
                 frame = json.loads(line)
-                kind = frame.get("type")
-                if kind == "round_failed":
-                    detail = ""
-                    try:
-                        detail = process.stderr.read()
-                    except Exception:
-                        pass
-                    raise RuntimeError("participant failed: " + str(frame.get("error")) + "\n" + detail)
-                if kind == "round_complete":
-                    self.record = frame["record"]
-                    process.stdin.write(json.dumps({"type": "round_ack", "accepted": True}) + "\n")
-                    process.stdin.flush()
-                    process.stdin.close()
-                    return
-                if frame.get("id") != sequence:
-                    raise RuntimeError("rpc sequence mismatch")
-                sequence += 1
-                if kind == "history_request":
-                    reply = {"type": "history_response", "id": frame["id"], "records": []}
-                elif kind == "model_request":
-                    reply = {"type": "model_response", "id": frame["id"], "call_id": "call-1",
-                             "response": {"choices": [{"message": {"content": "ok"}}]}}
-                elif kind == "state_request":
-                    reply = {"type": "state_response", "id": frame["id"],
-                             "state_sha256": "sha256:" + "11" * 32}
-                elif kind == "candidate_request":
-                    self.candidate_requests += 1
-                    reply = {"type": "candidate_response", "id": frame["id"],
-                             "artifact_id": "model-2", "summary": {"metrics": {}}}
-                else:
-                    raise RuntimeError("unexpected frame " + str(kind))
+                reply = self.reply(frame)
                 process.stdin.write(json.dumps(reply, ensure_ascii=False) + "\n")
                 process.stdin.flush()
+                if frame.get("type") == "round_complete":
+                    process.stdin.close()
+                    return
         except Exception as exc:  # pragma: no cover - surfaced by the test
             self.failure = exc
             try:
@@ -115,6 +210,14 @@ def build_start(round_index: int) -> dict:
         },
         "model_name": "test-model",
         "max_output_tokens": 32,
+        "resource_limits": {
+            "artifact_upload_protocol": "chunked-v1",
+            "artifact_bytes": 512 * 1024 * 1024,
+            "state_bytes": 512 * 1024 * 1024,
+            "candidate_upload_bytes_per_round": 1024 * 1024 * 1024,
+            "state_upload_bytes_per_round": 512 * 1024 * 1024,
+            "upload_chunk_bytes": 1024 * 1024,
+        },
         "parent_checkpoint_sha256": sha,
         "parent_artifact": {
             "artifact_id": "parent-1",

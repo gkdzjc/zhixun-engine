@@ -11,8 +11,8 @@
 系统既支持对工业模型进行持续训练，也支持通过大模型智能体与 Harness
 自动选择优化策略。所有训练、调整和评估实验都需要记录到 SwanLab。
 
-> 当前状态：官方数据包与选手 Harness SDK 1.0.2 已到位；成员 1 的控制面骨架
-> 已实现并通过协议测试，成员 2–5 暂用假实现占位。评分细节和隐藏集仍以平台
+> 当前状态：官方数据包与选手 Harness SDK 1.0.4 已到位；成员 1 的控制面骨架
+> 已实现并通过协议测试，成员 2–5 的实现正在集成验证。评分细节和隐藏集仍以平台
 > 规则为准。
 
 ## 新手先理解三个工具
@@ -173,7 +173,7 @@ flowchart LR
 ├── scripts/               # 启动、验证、打包脚本
 ├── tests/                 # 单元测试、协议测试与夹具
 ├── docs/                  # 接口契约、参考实现与规格
-├── contest-harness-sdk-1.0.2.tar.gz  # 官方 SDK 归档
+├── contest-harness-sdk-1.0.4.tar.gz  # 官方 SDK 归档
 ├── data/                  # 官方数据，不提交到 Git
 ├── Dockerfile
 └── pyproject.toml
@@ -470,7 +470,7 @@ swanlab.finish()
 
 ## 当前开发顺序
 
-1. 核对官方数据包与 Harness SDK 1.0.2 的版本、入口和平台规则。
+1. 核对官方数据包与 Harness SDK 1.0.4 的版本、入口和平台规则。
 2. 跑通官方静态基线，保存基线分数和资源消耗。
 3. 建立数据适配层和可复现的评价流程。
 4. 实现漂移监测和诊断。
@@ -533,8 +533,9 @@ baseline，基于其中的训练代码和初始检查点进行修改与续训。
 
 请勿从头训练新模型冒充续训，也不要仅更改模型文件后缀、附带未使用的父检查
 点或补造数据元信息来通过校验。镜像应包含实际运行所需的代码和配置，并提供
-独立预测入口；当前模型产物须符合 `checkpoint.npz` 交付约定，产物总量不得
-超过 64 MiB。
+独立预测入口；当前模型产物须符合 `checkpoint.npz` 交付约定。旧版 SDK
+公告写的是 64 MiB；SDK 1.0.4 改为分块上传，单候选/状态最多 64 个文件、
+合计 512 MiB，具体以本轮 `rnd.limits` 为准。
 
 修正后请上传新镜像、保存新提交版本并重新发起试运行。请勿反复重跑尚未修复
 的不兼容版本。
@@ -545,10 +546,10 @@ baseline，基于其中的训练代码和初始检查点进行修改与续训。
 
 ## 选手 Harness SDK 接入
 
-> SDK 版本：`contest_harness 1.0.2` · 协议：`contest.harness.workspace.v2` ·
+> SDK 版本：`contest_harness 1.0.4` · 协议：`contest.harness.workspace.v2` ·
 > 提示词版本：`industrial-workspace-flexible-v3`
-> 本地资料：`contest-harness-sdk-1.0.2.txt`（使用说明，Markdown 内容）、
-> `contest-harness-sdk-1.0.2.tar.gz`（SDK 包）
+> 本地资料：`contest-harness-sdk-1.0.4.tar.gz`（SDK 包，内含
+> `HARNESS_SDK.md` 使用说明）
 
 SDK 负责读取平台提示、公开数据和父模型，并让平台调用我们的镜像；评分、
 隐藏标签和计量由平台负责。SDK 不包含分数，也不替选手设计训练算法。
@@ -669,8 +670,10 @@ with rnd.transport() as transport:
 `rnd.history()` 返回本数据集已完成的检查点记录，结束本轮时引用实际读过的
 `id`；记录可以是空的。
 
-候选从 `/workspace` 下的新目录提交，目录里只放普通文件，最多 64 个、合计
-64 MiB，至少声明一个检查点文件：
+候选从 `/workspace` 下的新目录提交，目录里只放普通文件。SDK 1.0.4 使用
+`chunked-v1` 分块上传：单个候选或状态最多 64 个文件、合计 512 MiB；每轮
+候选累计 1 GiB、状态累计 512 MiB，具体以 `rnd.limits` 为准。至少声明一个
+检查点文件：
 
 ```python
 submitted = rnd.submit_candidate(
@@ -839,7 +842,7 @@ python -m zhixun_harness.orchestrator \
 本地验证 `describe` 与 `predict`：
 
 ```bash
-pip install contest-harness-sdk-1.0.2.tar.gz
+pip install contest-harness-sdk-1.0.4.tar.gz
 PYTHONPATH=. python app/harness.py describe
 printf '%s\n' '{"task":"classification","inputs":{"x":1}}' \
   | PYTHONPATH=. python app/harness.py predict
@@ -884,8 +887,8 @@ docker build -t zhixun-harness:0.1.0 .
 
 - SDK 与公开数据投影已明确，但隐藏集和评分细节仍以平台规则为准，因此算法
   代码暂不锁定。
-- 镜像须用 `docker save` 导出为归档上传，模型产物须符合 `checkpoint.npz`
-  交付约定且总量不超过 64 MiB；CPU/内存限制和启动命令尚未公布。
+- 镜像须用 `docker save` 导出为归档上传。模型产物须符合 `checkpoint.npz`
+  交付约定；SDK 1.0.4 的分块上传上限以 `rnd.limits` 为准。
 - PyTRiO 校选赛阶段没有官方额度，获取账号后不要随意提交训练任务。
 - macOS 或 Windows 本地环境只用于开发；正式评测使用组委会统一、离线的
   运行环境，其操作系统、架构和镜像规范尚未在现有赛题规则中明确。

@@ -60,4 +60,4 @@ python -m pytest -q tests/test_member4_trainer.py
   运行数据重新标定。
 - `retrain_full` 使用当前训练 bundle；平台是否向当前容器提供更早历史训练数据，
   应以正式数据合同为准。
-- 团队集成分支仍需从 SDK 1.0.2 升级到 1.0.4，并更新分块上传测试宿主。
+- 集成分支已切换到 SDK 1.0.4，并使用 `chunked-v1` 分块上传测试宿主。

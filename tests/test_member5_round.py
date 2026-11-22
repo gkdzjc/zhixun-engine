@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from contest_harness.round import Round
 
 from member5.evaluator import EvaluationGate
 from tests.test_member3_round import round_object
-from tests.test_round_protocol import PACKAGE, build_start
 from zhixun_harness.components import build_pipeline
 from zhixun_harness.config import load_config
 from zhixun_harness.contracts import CandidateModel
@@ -60,42 +57,14 @@ def run_integrated_round(tmp_path, monkeypatch, candidate_metrics):
         train_candidate=ConstantTrainer(b"candidate-checkpoint"),
         evaluate_and_commit=EvaluationGate(checkpoint_evaluator=evaluator),
     )
-    if candidate_metrics["macro_f1"] > 0.72:
-        start = build_start(1)
-        start["max_output_tokens"] = 512
-        answer = json.dumps(
-            {
-                "action": "finetune",
-                "params": {"epochs": 1, "seed": 42},
-                "rationale": "成员 5 集成测试",
-            },
-            ensure_ascii=False,
-        )
-        replies = [
-            {"type": "history_response", "id": 0, "records": []},
-            {
-                "type": "model_response",
-                "id": 1,
-                "call_id": "integration-call",
-                "response": {"choices": [{"message": {"content": answer}}], "usage": {"total_tokens": 20}},
-            },
-            {"type": "candidate_response", "id": 2, "artifact_id": "model-2", "summary": {"metrics": {}}},
-            {"type": "state_response", "id": 3, "state_sha256": "sha256:" + "11" * 32},
-            {"type": "round_ack", "accepted": True},
-        ]
-        reader = io.StringIO("\n".join(json.dumps(row) for row in replies) + "\n")
-        writer = io.StringIO()
-        rnd = Round(start, reader, writer)
-        rnd.parent.root = PACKAGE
-    else:
-        rnd, _writer = round_object(
-            1,
-            decision={
-                "action": "finetune",
-                "params": {"epochs": 1, "seed": 42},
-                "rationale": "成员 5 集成测试",
-            },
-        )
+    rnd, _writer = round_object(
+        1,
+        decision={
+            "action": "finetune",
+            "params": {"epochs": 1, "seed": 42},
+            "rationale": "成员 5 集成测试",
+        },
+    )
     return run_round(rnd, pipeline=pipeline, config=config)
 
 
