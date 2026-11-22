@@ -34,16 +34,19 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 使用配置：
 
 ```bash
-CONTEST_CONFIG=configs/harness.member4.json
+CONTEST_CONFIG=configs/harness.full.json
 ```
 
-其中训练组件为：
+全系统配置中的训练组件为：
 
 ```json
 {
   "train_candidate": "member4.trainer:CandidateTrainer"
 }
 ```
+
+`configs/harness.member4.json` 保留为成员四调试入口；它与正式总配置使用同一个
+训练组件。
 
 ## 测试
 

@@ -19,11 +19,13 @@
 
 ## 当前边界（务必阅读）
 
-这不是整个比赛作品已完成。成员四的训练组件、成员五的上线门控与 SwanLab 上传不包含在本次实现中。
-默认 `harness.member3.json` 只注册诊断与决策；没有真实训练和门控时，允许动作只有 no_update。
-这样可以验证真实诊断、模型协议及状态链路，不能用它宣称完成自动训练或获得比赛收益。
-旧 `harness.json` / 未设置 CONTEST_CONFIG 时保留成员一原有 fake 模式，用于原有协议测试。
-实际使用务必显式设置成员三配置，避免误跑默认 fake 入口。
+全系统正式配置是 `configs/harness.full.json`，已同时注册成员二的漂移诊断、
+成员三的模型决策、成员四的工业模型训练和成员五的评测门控。镜像默认使用
+该配置。
+
+`configs/harness.member3.json` 只保留为成员三的独立调试配置；没有训练和
+门控组件时，可用动作只有 `no_update`。`configs/harness.json` 保留成员一
+原有的 fake 模式，只用于旧测试和离线演示。
 
 ## 本地安装与测试（无付费调用）
 
@@ -44,23 +46,22 @@ Windows 账户无符号链接权限时，仅符号链接测试跳过，其他测
 ## 正式入口
 
 ```powershell
-$env:CONTEST_CONFIG = "configs/harness.member3.json"
+$env:CONTEST_CONFIG = "configs/harness.full.json"
 python app/harness.py describe
 ```
 
 train 需要平台注入 start 帧，不要直接在空终端运行并等待它完成。
-密钥由平台持有，本模块不需要把 API Key 写入配置或镜像。
-Docker 构建命令与成员一一致，启动时指定：
-`CONTEST_CONFIG=/app/configs/harness.member3.json`。
-本次没有构建 Docker 镜像或向真实平台发起调用；正式提交前需在比赛环境复核。
+密钥由平台持有，本模块不需要把 API Key 写入配置或镜像。Docker 镜像默认设置
+`CONTEST_CONFIG=/app/configs/harness.full.json`。正式提交前仍需在比赛环境
+复核一次性调用、CPU/Token 预算和 Linux/amd64 镜像。
 
 本地 orchestrator 使用 FakeModelGateway，仅用于离线接线验证，日志中的 fake-call 不是真实回执。
 原本地 manifest 夹具没有独立验证集；不把训练成绩冒充当前验证成绩，缺少证据时保持 no_update。
 
-## 接成员四、五
+## 成员四、五接口
 
-在 pipeline 配置中添加团队真实实现的 `train_candidate`、`evaluate_and_commit`（格式为 module:Class）。
-训练类须提供：
+`configs/harness.full.json` 已登记团队的 `train_candidate` 和
+`evaluate_and_commit` 实现。训练类接口如下：
 
 ```python
 supported_actions = ("no_update", "finetune", "retrain_full", "retrain_recent")

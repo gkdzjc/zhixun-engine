@@ -14,9 +14,8 @@
 
 ## 配置
 
-`configs/harness.member5.json` 已注册评测组件，但成员 4 尚未提交真实
-`train_candidate`，所以当前只能执行 `no_update`。训练组件到位后，在
-`pipeline.train_candidate` 中加入其 `module:Class`。
+`configs/harness.full.json` 已注册成员二诊断、成员三决策、成员四训练和本模块
+门控。`configs/harness.member5.json` 保留为评测模块的独立调试入口。
 
 ## 必需测试
 

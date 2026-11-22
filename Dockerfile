@@ -28,7 +28,8 @@ COPY contest_submission.py /app/contest_submission.py
 RUN mkdir -p /workspace && chown 65534:65534 /workspace
 
 ENV CONTEST_SUBMISSION=contest_submission \
-    ZHIXUN_BASELINES=/opt/zhixun/vendor
+    ZHIXUN_BASELINES=/opt/zhixun/vendor \
+    CONTEST_CONFIG=/app/configs/harness.full.json
 WORKDIR /app
 USER 65534:65534
 ENTRYPOINT ["python3", "/app/harness.py"]
