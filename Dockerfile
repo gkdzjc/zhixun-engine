@@ -6,10 +6,14 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# Override for restricted networks, e.g.
+#   docker build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple .
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 WORKDIR /opt/zhixun
 
 COPY contest-harness-sdk-1.0.4.tar.gz /tmp/contest-harness-sdk-1.0.4.tar.gz
-RUN pip install --no-cache-dir /tmp/contest-harness-sdk-1.0.4.tar.gz
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" /tmp/contest-harness-sdk-1.0.4.tar.gz
 
 COPY pyproject.toml /opt/zhixun/pyproject.toml
 COPY contest_submission.py /opt/zhixun/contest_submission.py
@@ -20,7 +24,7 @@ COPY member4 /opt/zhixun/member4
 COPY member5 /opt/zhixun/member5
 COPY vendor /opt/zhixun/vendor
 COPY configs /app/configs
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" .
 
 COPY app/harness.py /app/harness.py
 COPY contest_submission.py /app/contest_submission.py

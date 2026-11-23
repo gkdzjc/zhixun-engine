@@ -86,9 +86,9 @@ def main():
 
     package = Path(args.package)
     output = Path(args.output)
-    config_path = package / "baselines" / "configs" / "A.json"
-    config = json.loads(config_path.read_text(encoding="utf-8"))
     task_id = package.name.split("-")[1].upper()
+    config_path = package / "baselines" / "configs" / f"{task_id}.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
     task_type = config.get("task", "classification")
     classes = list(config.get("classes", []))
     group_field = {"A": "source_batch", "B": "bearing", "C": "unit"}.get(task_id, "source_batch")
