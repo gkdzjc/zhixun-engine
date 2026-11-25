@@ -57,11 +57,24 @@
 成员 2–4 的新分支尚未合并，因此自适应试验的真实运行数据仍需等整合分支和
 平台试运行完成后填入。
 
-本分支完整测试结果（Windows，`PYTHONUTF8=1`）：
+Linux 最终验收环境：
 
 ```text
-118 passed, 1 skipped
+Ubuntu 24.04
+Python 3.12.3
+pytest 9.2.0
+commit 6306aae188db7c624a46fa894090a138deb8a9b7
 ```
 
-跳过项是 Windows 当前账户无法创建符号链接的既有测试。该结果不代表真实平台
+Linux 完整测试结果：
+
+```text
+119 passed, 0 skipped
+```
+
+其中 `tests/test_sources.py::test_symlink_in_stage_is_rejected` 已在 Linux
+真实执行并通过。Windows 当前账户无法创建符号链接，因此 Windows 本地运行会出现
+1 项环境性跳过；最终测试结果以 Linux VM 的 `119 passed` 为准。
+
+该结果证明代码、A/B/C 检查点和符号链接负例在当前提交上通过，不代表真实平台
 轮次已经通过。
