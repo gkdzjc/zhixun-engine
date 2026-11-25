@@ -50,6 +50,9 @@
 - `member5/metrics.py`：为分类任务输出逐类 precision/recall/F1、Macro
   precision/recall 和混淆矩阵；为回归任务输出最差批次 RMSE/MAE。
 - `scripts/member5_report.py`：从轮次 JSON 生成 Markdown、CSV、JSON 总表。
+- `member5/offline_acceptance.py`：分离断网运行状态和 SwanLab 公开证据，
+  自动生成无人干预验收结论。
+- `member5/swanlab_export.py`：运行结束后独立导出 SwanLab，不作为比赛运行依赖。
 - `tests/test_member5_audit.py` 与 `tests/test_member5_robustness.py`：覆盖
   自适应试验摘要、证据缺失、分组分折和门控兼容性。
 
@@ -69,7 +72,13 @@ commit 6306aae188db7c624a46fa894090a138deb8a9b7
 Linux 完整测试结果：
 
 ```text
-119 passed, 0 skipped
+124 passed, 0 skipped
+```
+
+最终离线验收在 Docker `--network none`、只读根文件系统和只读项目挂载下运行：
+
+```text
+124 passed in 25.06s
 ```
 
 其中 `tests/test_sources.py::test_symlink_in_stage_is_rejected` 已在 Linux
@@ -78,3 +87,12 @@ Linux 完整测试结果：
 
 该结果证明代码、A/B/C 检查点和符号链接负例在当前提交上通过，不代表真实平台
 轮次已经通过。
+
+## 离线与无人干预补充
+
+- 比赛运行默认保持 `SWANLAB_MODE=offline`，本地 JSON 是权威来源。
+- SwanLab 作为运行后独立导出，不再阻塞断网运行。
+- 轮次记录新增 `platform_ack`；缺失时运行状态为 `pending`。
+- `member5.offline_acceptance` 默认允许公开证据待导出，使用
+  `--strict-evidence` 才把它升级为最终材料失败。
+- 完整测试已在 Docker `--network none` 下通过，成员 5 验收工具本身不依赖网络。

@@ -20,7 +20,19 @@
 | `resources` | CPU、Token、标注预算及本轮评测成本 |
 | `code.git_commit` | 可追溯代码版本 |
 | `swanlab` | 本地或在线记录状态；在线时包含公开链接 |
+| `platform_ack` | 平台 `round_ack` 是否收到、接受及来源 |
 | `acceptance` | 自动证据检查结果、警告和错误列表 |
+
+`platform_ack` 示例：
+
+```json
+{
+  "received": true,
+  "accepted": true,
+  "ack_id": "platform-ack-id",
+  "source": "rnd.finish"
+}
+```
 
 详细分类/回归指标不塞进门控合同，而是写入：
 

@@ -14,6 +14,10 @@
   回归额外记录最差批次 RMSE/MAE。详细指标保存在独立审计文件中，不改变门控。
 - `member5.audit`：检查父/候选哈希、真实调用 ID、指标方向、门控理由和
   自适应候选试验，并生成 Markdown、CSV、JSON 三种验收汇总。
+- `member5.offline_acceptance`：分离断网运行状态和 SwanLab 公开证据，
+  无需人工输入即可给出 `pass / fail`。
+- `member5.swanlab_export`：比赛运行结束后，在联网机器上把本地 JSON 单独
+  导出为公开实验，不进入比赛运行流程。
 
 门控不会修改当前模型。候选失败或未达到门控要求时返回 `rollback`，编排器继续
 选择父产物。
@@ -85,6 +89,39 @@ round-summary.csv
 如果用于提交前门禁，可增加 `--fail-on-error`。该选项只根据证据完整性和
 标准字段判断，不会把尚未运行的平台实验当成已通过。
 
+## 离线无人干预验收
+
+比赛运行阶段不设置 `SWANLAB_MODE`，因此保持离线。运行结束后执行：
+
+```bash
+python -m member5.offline_acceptance \
+  --records /workspace/records \
+  --output /workspace/member5-report \
+  --min-rounds 10 \
+  --require-action no_update \
+  --require-action promote \
+  --require-action rollback
+```
+
+`runtime_status` 检查断网运行本身；`evidence_status` 检查公开 SwanLab 材料。
+平台刚结束时 `evidence_status=pending` 是正常状态。导出 SwanLab 后，再增加
+`--strict-evidence` 作为最终材料门禁。
+
+## 运行后导出 SwanLab
+
+先在联网机器上 dry-run：
+
+```bash
+python -m member5.swanlab_export \
+  --records /workspace/records \
+  --project zhixun-engine \
+  --output /workspace/member5-report \
+  --dry-run
+```
+
+确认后去掉 `--dry-run`。结果写入
+`member5-report/swanlab-export.json`，不会重新训练模型或改变本地轮次。
+
 ## 证据完整性
 
 轮次记录会优先从以下位置解析代码提交号：
@@ -99,3 +136,16 @@ SOURCE_VERSION
 
 正式镜像应由成员 1 在构建时写入提交号。如果 `git_commit` 为空，验收报告会
 标记 `GIT_COMMIT_MISSING`，该轮不能作为正式实验证据。
+
+`platform_ack` 应包含：
+
+```json
+{
+  "received": true,
+  "accepted": true,
+  "ack_id": "platform-ack-id",
+  "source": "rnd.finish"
+}
+```
+
+缺少该字段时运行状态为 `pending`，不能声称真实平台轮次已经验收完成。

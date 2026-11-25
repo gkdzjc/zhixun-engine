@@ -41,12 +41,14 @@ class Finding:
     severity: str
     code: str
     message: str
+    scope: str = "execution"
 
     def to_dict(self) -> dict:
         return {
             "severity": self.severity,
             "code": self.code,
             "message": self.message,
+            "scope": self.scope,
         }
 
 
@@ -147,8 +149,8 @@ def audit_record(record: Mapping) -> list[Finding]:
 
     findings: list[Finding] = []
 
-    def add(severity: str, code: str, message: str):
-        findings.append(Finding(severity, code, message))
+    def add(severity: str, code: str, message: str, scope: str = "execution"):
+        findings.append(Finding(severity, code, message, scope))
 
     if record.get("schema_version") != ROUND_SCHEMA:
         add("error", "SCHEMA_INVALID", f"expected {ROUND_SCHEMA}")
@@ -161,13 +163,30 @@ def audit_record(record: Mapping) -> list[Finding]:
     if len(set(call_ids)) != len(call_ids):
         add("error", "MODEL_CALL_DUPLICATE", "model_call_ids contains duplicates")
 
+    platform_ack = _mapping(record.get("platform_ack"))
+    if not platform_ack:
+        add(
+            "pending",
+            "PLATFORM_ACK_NOT_RECORDED",
+            "round_ack is not persisted in the local record",
+        )
+    elif platform_ack.get("received") is not True:
+        add("error", "PLATFORM_ACK_NOT_RECEIVED", "platform round_ack was not received")
+    elif platform_ack.get("accepted") is not True:
+        add("error", "PLATFORM_ACK_REJECTED", "platform did not accept the round")
+
     history_ids = _list(record.get("history_ids"))
     if _int_or_zero(record.get("round_index")) > 1 and not history_ids:
         add("warning", "HISTORY_EMPTY", "round > 1 did not cite any history record")
 
     code = _mapping(record.get("code"))
     if not code.get("git_commit"):
-        add("error", "GIT_COMMIT_MISSING", "the image/run commit is not recorded")
+        add(
+            "error",
+            "GIT_COMMIT_MISSING",
+            "the image/run commit is not recorded",
+            scope="evidence",
+        )
     data = _mapping(record.get("data"))
     for split in ("training", "validation"):
         item = _mapping(data.get(split))
@@ -187,14 +206,14 @@ def audit_record(record: Mapping) -> list[Finding]:
     evaluation = _mapping(record.get("evaluation"))
     gate = evaluation.get("gate")
     active = _mapping(record.get("active_before"))
+    expected_parent = active.get("checkpoint_sha256")
+    if not expected_parent:
+        add("error", "PARENT_HASH_MISSING", "parent checkpoint hash is missing")
 
     if action in UPDATE_ACTIONS:
         if not candidate:
             add("error", "CANDIDATE_MISSING", f"{action} did not produce a candidate")
-        expected_parent = active.get("checkpoint_sha256")
-        if not expected_parent:
-            add("error", "PARENT_HASH_MISSING", "parent checkpoint hash is missing")
-        elif candidate.get("parent_checkpoint_sha256") != expected_parent:
+        if expected_parent and candidate.get("parent_checkpoint_sha256") != expected_parent:
             add("error", "PARENT_HASH_MISMATCH", "candidate is not bound to the active parent")
         if not candidate.get("checkpoint_sha256"):
             add("error", "CANDIDATE_HASH_MISSING", "candidate checkpoint hash is missing")
@@ -206,6 +225,19 @@ def audit_record(record: Mapping) -> list[Finding]:
             add("error", "FINAL_ACTION_MISMATCH", "promoted gate did not select the candidate")
         if gate in {"rollback", "keep"} and final_action == "promote":
             add("error", "FINAL_ACTION_MISMATCH", "rejected candidate was marked promoted")
+
+    final_action = str(record.get("final_action") or "")
+    selected_artifact = str(record.get("selected_artifact_id") or "")
+    parent_artifact = str(active.get("stage_id") or "")
+    if parent_artifact and final_action in {"no_update", "keep", "rollback"}:
+        if selected_artifact != parent_artifact:
+            add(
+                "error",
+                "ARTIFACT_MISMATCH",
+                f"{final_action} must select parent artifact {parent_artifact}",
+            )
+    if parent_artifact and final_action == "promote" and selected_artifact == parent_artifact:
+        add("error", "ARTIFACT_MISMATCH", "promotion selected the parent artifact")
 
     metric_name, direction, baseline_value, candidate_value = _metric_values(record)
     expected_direction = METRIC_DIRECTIONS.get(metric_name)
@@ -270,11 +302,26 @@ def audit_record(record: Mapping) -> list[Finding]:
 
     swanlab = _mapping(record.get("swanlab"))
     if swanlab.get("mode") != "online":
-        add("warning", "SWANLAB_OFFLINE", "record exists only in local JSON")
+        add(
+            "pending",
+            "SWANLAB_OFFLINE",
+            "offline run is valid; public SwanLab evidence has not been exported",
+            scope="evidence",
+        )
     elif swanlab.get("status") != "submitted":
-        add("warning", "SWANLAB_FAILED", "online SwanLab submission did not complete")
+        add(
+            "error",
+            "SWANLAB_FAILED",
+            "online SwanLab submission did not complete",
+            scope="evidence",
+        )
     elif not swanlab.get("url"):
-        add("warning", "SWANLAB_URL_MISSING", "submitted experiment has no URL")
+        add(
+            "error",
+            "SWANLAB_URL_MISSING",
+            "submitted experiment has no URL",
+            scope="evidence",
+        )
 
     return findings
 
@@ -284,6 +331,30 @@ def summarize_record(record: Mapping) -> dict:
     findings = audit_record(record)
     errors = sum(item.severity == "error" for item in findings)
     warnings = sum(item.severity == "warning" for item in findings)
+    pending = sum(item.severity == "pending" for item in findings)
+    execution = [item for item in findings if item.scope == "execution"]
+    evidence = [item for item in findings if item.scope == "evidence"]
+
+    def status(items: list[Finding]) -> str:
+        if any(item.severity == "error" for item in items):
+            return "fail"
+        if any(item.severity == "warning" for item in items):
+            return "warning"
+        if any(item.severity == "pending" for item in items):
+            return "pending"
+        return "pass"
+
+    execution_status = status(execution)
+    evidence_status = status(evidence)
+    acceptance_status = (
+        "fail"
+        if "fail" in {execution_status, evidence_status}
+        else "warning"
+        if "warning" in {execution_status, evidence_status}
+        else "pending"
+        if "pending" in {execution_status, evidence_status}
+        else "pass"
+    )
     evaluation = _mapping(record.get("evaluation"))
     resources = _mapping(_mapping(record.get("resources")).get("used"))
     code = _mapping(record.get("code"))
@@ -320,6 +391,7 @@ def summarize_record(record: Mapping) -> dict:
         "gate_reasons": _list(evaluation.get("reasons")),
         "model_call_ids": _list(record.get("model_call_ids")),
         "history_ids": _list(record.get("history_ids")),
+        "platform_ack": _mapping(record.get("platform_ack")) or None,
         "selected_artifact_id": record.get("selected_artifact_id"),
         "model_call_count": len(_list(record.get("model_call_ids"))),
         "history_count": len(_list(record.get("history_ids"))),
@@ -338,9 +410,12 @@ def summarize_record(record: Mapping) -> dict:
         "git_commit": code.get("git_commit"),
         "swanlab_status": swanlab.get("status"),
         "swanlab_url": swanlab.get("url"),
-        "acceptance_status": "fail" if errors else ("warning" if warnings else "pass"),
+        "runtime_status": execution_status,
+        "evidence_status": evidence_status,
+        "acceptance_status": acceptance_status,
         "error_count": errors,
         "warning_count": warnings,
+        "pending_count": pending,
         "findings": [item.to_dict() for item in findings],
     }
 
@@ -351,8 +426,11 @@ def acceptance_packet(record: Mapping) -> dict:
     except Exception as exc:
         return {
             "status": "unknown",
+            "runtime_status": "unknown",
+            "evidence_status": "unknown",
             "error_count": 1,
             "warning_count": 0,
+            "pending_count": 0,
             "adaptive": {
                 "selected_plan": None,
                 "selected_best_epoch": None,
@@ -365,13 +443,17 @@ def acceptance_packet(record: Mapping) -> dict:
                     "severity": "error",
                     "code": "AUDIT_FAILED",
                     "message": f"{type(exc).__name__}: {exc}"[:512],
+                    "scope": "execution",
                 }
             ],
         }
     return {
         "status": result["acceptance_status"],
+        "runtime_status": result["runtime_status"],
+        "evidence_status": result["evidence_status"],
         "error_count": result["error_count"],
         "warning_count": result["warning_count"],
+        "pending_count": result["pending_count"],
         "adaptive": {
             "selected_plan": result["selected_plan"],
             "selected_best_epoch": result["selected_best_epoch"],
@@ -502,12 +584,15 @@ def render_markdown(rows: list[dict], metric_reports: list[dict] | None = None) 
         "candidate_checkpoint_sha256",
         "model_call_ids",
         "history_ids",
+        "platform_ack",
         "final_action",
         "robustness_status",
         "cpu_seconds",
         "tokens",
         "label_quota",
         "selected_artifact_id",
+        "runtime_status",
+        "evidence_status",
         "acceptance_status",
         "swanlab_url",
     )
@@ -530,7 +615,7 @@ def render_markdown(rows: list[dict], metric_reports: list[dict] | None = None) 
             f"### {_cell(row.get('dataset_key'))} / round {_cell(row.get('round_index'))}"
         )
         for finding in row["findings"]:
-            if finding["severity"] in {"error", "warning"}:
+            if finding["severity"] in {"error", "warning", "pending"}:
                 lines.append(
                     f"- {finding['severity'].upper()} `{finding['code']}`: {finding['message']}"
                 )
@@ -575,6 +660,7 @@ def write_acceptance_report(
                 "record_count": len(rows),
                 "pass_count": sum(row["acceptance_status"] == "pass" for row in rows),
                 "warning_count": sum(row["acceptance_status"] == "warning" for row in rows),
+                "pending_count": sum(row["acceptance_status"] == "pending" for row in rows),
                 "fail_count": sum(row["acceptance_status"] == "fail" for row in rows),
                 "rows": rows,
                 "metric_reports": metric_reports,
@@ -608,6 +694,7 @@ def write_acceptance_report(
         "gate_reasons",
         "model_call_ids",
         "history_ids",
+        "platform_ack",
         "selected_artifact_id",
         "model_call_count",
         "history_count",
@@ -626,9 +713,12 @@ def write_acceptance_report(
         "git_commit",
         "swanlab_status",
         "swanlab_url",
+        "runtime_status",
+        "evidence_status",
         "acceptance_status",
         "error_count",
         "warning_count",
+        "pending_count",
         "detailed_metrics_available",
     )
     with csv_path.open("w", encoding="utf-8", newline="") as handle:

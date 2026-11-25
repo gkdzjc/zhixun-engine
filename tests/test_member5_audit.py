@@ -106,6 +106,7 @@ def adaptive_record() -> dict:
         },
         "history_ids": ["history-1"],
         "model_call_ids": ["call-1"],
+        "platform_ack": {"received": True, "accepted": True, "source": "test"},
         "swanlab": {"mode": "offline", "status": "local_only"},
     }
 
@@ -126,7 +127,9 @@ def test_adaptive_record_extracts_trials_and_only_warns_for_offline_swanlab():
     assert summary["resource_used"]["label_quota"] == 0
     assert summary["baseline_metrics"]["mae"] == 6.5
     assert summary["candidate_metrics"]["mae"] == 6.0
-    assert summary["acceptance_status"] == "warning"
+    assert summary["runtime_status"] == "pass"
+    assert summary["evidence_status"] == "pending"
+    assert summary["acceptance_status"] == "pending"
     assert {item.code for item in audit_record(record)} == {"SWANLAB_OFFLINE"}
 
 
@@ -138,6 +141,47 @@ def test_adaptive_record_fails_closed_when_trial_and_call_evidence_is_missing():
     assert "ADAPTIVE_TRIALS_MISSING" in codes
     assert "ADAPTIVE_PLAN_UNRECORDED" in codes
     assert "MODEL_CALL_MISSING" in codes
+
+
+def test_missing_or_rejected_platform_ack_is_not_a_pass():
+    record = adaptive_record()
+    record.pop("platform_ack")
+    missing = summarize_record(record)
+    assert missing["runtime_status"] == "pending"
+    assert "PLATFORM_ACK_NOT_RECORDED" in {
+        item["code"] for item in missing["findings"]
+    }
+
+    record["platform_ack"] = {"received": True, "accepted": False}
+    rejected = summarize_record(record)
+    assert rejected["runtime_status"] == "fail"
+    assert "PLATFORM_ACK_REJECTED" in {
+        item["code"] for item in rejected["findings"]
+    }
+
+
+def test_rollback_and_no_update_cannot_select_candidate_artifact():
+    record = adaptive_record()
+    record["selected_artifact_id"] = "candidate-artifact"
+    summary = summarize_record(record)
+    assert summary["runtime_status"] == "fail"
+    assert "ARTIFACT_MISMATCH" in {
+        item["code"] for item in summary["findings"]
+    }
+
+    record["decision"]["action"] = "no_update"
+    record["candidate"] = None
+    record["evaluation"] = None
+    record["final_action"] = "no_update"
+    record["selected_artifact_id"] = "parent-1"
+    assert summarize_record(record)["runtime_status"] == "pass"
+
+    record["selected_artifact_id"] = "candidate-artifact"
+    no_update = summarize_record(record)
+    assert no_update["runtime_status"] == "fail"
+    assert "ARTIFACT_MISMATCH" in {
+        item["code"] for item in no_update["findings"]
+    }
 
 
 def test_report_writes_json_markdown_and_csv(tmp_path):

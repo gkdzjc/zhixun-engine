@@ -25,6 +25,7 @@
     "code",
     "history_ids",
     "model_call_ids",
+    "platform_ack",
     "swanlab",
     "acceptance"
   ],
@@ -91,6 +92,15 @@
       "type": "array",
       "items": {"type": "string"}
     },
+    "platform_ack": {
+      "type": ["object", "null"],
+      "properties": {
+        "received": {"type": "boolean"},
+        "accepted": {"type": "boolean"},
+        "ack_id": {"type": ["string", "null"]},
+        "source": {"type": ["string", "null"]}
+      }
+    },
     "swanlab": {
       "type": "object",
       "required": ["mode", "status"],
@@ -108,10 +118,17 @@
       "required": ["status", "error_count", "warning_count", "adaptive", "findings"],
       "properties": {
         "status": {
-          "enum": ["pass", "warning", "fail", "unknown"]
+          "enum": ["pass", "warning", "pending", "fail", "unknown"]
+        },
+        "runtime_status": {
+          "enum": ["pass", "warning", "pending", "fail", "unknown"]
+        },
+        "evidence_status": {
+          "enum": ["pass", "warning", "pending", "fail", "unknown"]
         },
         "error_count": {"type": "integer", "minimum": 0},
         "warning_count": {"type": "integer", "minimum": 0},
+        "pending_count": {"type": "integer", "minimum": 0},
         "adaptive": {"type": "object"},
         "findings": {
           "type": "array",

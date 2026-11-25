@@ -22,6 +22,16 @@
 8. 检查 SwanLab 是否公开、是否成功提交，并保留链接。
 9. 在总表中将本轮标为 `pass`、`warning` 或 `fail`。
 
+验收状态分为两层：
+
+```text
+runtime_status   断网运行、调用、数据和门控是否有效
+evidence_status  公开 SwanLab 等最终材料是否齐全
+```
+
+比赛运行阶段允许 `SWANLAB_MODE=offline`。此时 `evidence_status=pending`
+不代表运行失败；运行结束后单独导出 SwanLab。
+
 ## 自适应候选的特殊风险
 
 成员 4 在验证集上选择最佳计划和最佳 epoch，成员 5 又使用同一验证集做上线
@@ -57,3 +67,9 @@
 - 详细指标文件 `records/member5-metrics/metrics-*.json`
 
 没有机器可读证据的截图不能代替轮次 JSON。
+
+平台确认 `round_ack` 后，轮次记录中的 `platform_ack` 至少应包含：
+
+```json
+{"received": true, "accepted": true, "source": "rnd.finish"}
+```
