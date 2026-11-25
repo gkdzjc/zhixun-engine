@@ -36,7 +36,7 @@
 
 - 主指标：Macro-F1，最大化。
 - 辅助指标：Accuracy。
-- 报告项：每类召回率、混淆矩阵、最差类别和最差批次。
+- 报告项：每类 precision、recall、F1，混淆矩阵和最差类别。
 
 回归任务：
 
@@ -54,5 +54,6 @@
 - 候选试验、父/候选哈希、CPU 和 Token
 - SwanLab 公开链接
 - 本地轮次 JSON 和 `index.jsonl`
+- 详细指标文件 `records/member5-metrics/metrics-*.json`
 
 没有机器可读证据的截图不能代替轮次 JSON。

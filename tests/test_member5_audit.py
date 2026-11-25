@@ -118,6 +118,14 @@ def test_adaptive_record_extracts_trials_and_only_warns_for_offline_swanlab():
     assert summary["adaptive_trial_count"] == 2
     assert summary["training_rows"] == 800
     assert summary["robustness_status"] == "robust"
+    assert summary["parent_checkpoint_sha256"] == SHA_A
+    assert summary["candidate_checkpoint_sha256"] == SHA_B
+    assert summary["model_call_ids"] == ["call-1"]
+    assert summary["history_ids"] == ["history-1"]
+    assert summary["gate_reasons"]
+    assert summary["resource_used"]["label_quota"] == 0
+    assert summary["baseline_metrics"]["mae"] == 6.5
+    assert summary["candidate_metrics"]["mae"] == 6.0
     assert summary["acceptance_status"] == "warning"
     assert {item.code for item in audit_record(record)} == {"SWANLAB_OFFLINE"}
 
@@ -146,4 +154,68 @@ def test_report_writes_json_markdown_and_csv(tmp_path):
     assert Path(result["csv"]).is_file()
     report = json.loads(Path(result["json"]).read_text(encoding="utf-8"))
     assert report["rows"][0]["selected_plan"] == "recent-selected"
+    assert report["rows"][0]["model_call_ids"] == ["call-1"]
+    assert report["rows"][0]["gate_reasons"]
     assert "成员 5 轮次验收汇总" in Path(result["markdown"]).read_text(encoding="utf-8")
+
+
+def test_report_renders_classification_confusion_matrix_from_sidecar(tmp_path):
+    records = tmp_path / "records"
+    metrics_dir = records / "member5-metrics"
+    metrics_dir.mkdir(parents=True)
+    record = adaptive_record()
+    record["dataset_key"] = "A"
+    record["task_id"] = "A"
+    record["stage_id"] = "round-0001"
+    record["round_index"] = 1
+    record["data"]["training"]["task_type"] = "classification"
+    record["data"]["validation"]["task_type"] = "classification"
+    record["metrics"] = {
+        "metric_name": "macro_f1",
+        "baseline": {"macro_f1": 0.7, "accuracy": 0.8},
+        "candidate": {"macro_f1": 0.75, "accuracy": 0.82},
+        "delta": 0.05,
+    }
+    record["evaluation"].update(
+        {
+            "gate": "promote",
+            "metric_name": "macro_f1",
+            "baseline_metrics": {"macro_f1": 0.7, "accuracy": 0.8},
+            "candidate_metrics": {"macro_f1": 0.75, "accuracy": 0.82},
+            "delta": 0.05,
+        }
+    )
+    record["final_action"] = "promote"
+    (records / "A-0001-run-test.json").write_text(
+        json.dumps(record, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    details = {
+        "task_type": "classification",
+        "per_class": [
+            {
+                "class_name": "x",
+                "support": 2,
+                "precision": 1.0,
+                "recall": 1.0,
+                "f1": 1.0,
+            }
+        ],
+        "confusion_matrix": {"classes": ["x"], "values": [[2]]},
+    }
+    (metrics_dir / "metrics-A-round-0001.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "member5-detailed-metrics-report.v1",
+                "dataset_key": "A",
+                "stage_id": "round-0001",
+                "baseline": details,
+                "candidate": details,
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = write_acceptance_report(records, tmp_path / "report")
+    markdown = Path(result["markdown"]).read_text(encoding="utf-8")
+    assert "混淆矩阵" in markdown
+    assert "| class | support | precision | recall | F1 |" in markdown

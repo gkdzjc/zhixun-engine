@@ -20,6 +20,7 @@ from typing import Iterable, Mapping
 
 SUMMARY_SCHEMA = "member5-round-summary.v1"
 ROUND_SCHEMA = "round-record.v1"
+DETAILED_METRICS_SCHEMA = "member5-detailed-metrics-report.v1"
 METRIC_DIRECTIONS = {
     "macro_f1": "maximize",
     "accuracy": "maximize",
@@ -287,6 +288,10 @@ def summarize_record(record: Mapping) -> dict:
     resources = _mapping(_mapping(record.get("resources")).get("used"))
     code = _mapping(record.get("code"))
     swanlab = _mapping(record.get("swanlab"))
+    active = _mapping(record.get("active_before"))
+    candidate = _mapping(record.get("candidate"))
+    baseline_metrics = _mapping(_mapping(record.get("metrics")).get("baseline"))
+    candidate_metrics = _mapping(_mapping(record.get("metrics")).get("candidate"))
     adaptive = _adaptive_summary(record)
     robustness = _robustness_summary(record)
     data = _mapping(record.get("data"))
@@ -296,6 +301,8 @@ def summarize_record(record: Mapping) -> dict:
         "record_id": record.get("record_id"),
         "run_id": record.get("run_id"),
         "dataset_key": record.get("dataset_key"),
+        "task_id": record.get("task_id"),
+        "stage_id": record.get("stage_id"),
         "round_index": record.get("round_index"),
         "task_type": validation.get("task_type"),
         "action": _mapping(record.get("decision")).get("action"),
@@ -305,7 +312,14 @@ def summarize_record(record: Mapping) -> dict:
         "metric_direction": direction,
         "baseline_metric": baseline_value,
         "candidate_metric": candidate_value,
+        "baseline_metrics": baseline_metrics,
+        "candidate_metrics": candidate_metrics,
         "delta": _float_or_none(evaluation.get("delta")),
+        "parent_checkpoint_sha256": active.get("checkpoint_sha256"),
+        "candidate_checkpoint_sha256": candidate.get("checkpoint_sha256"),
+        "gate_reasons": _list(evaluation.get("reasons")),
+        "model_call_ids": _list(record.get("model_call_ids")),
+        "history_ids": _list(record.get("history_ids")),
         "selected_artifact_id": record.get("selected_artifact_id"),
         "model_call_count": len(_list(record.get("model_call_ids"))),
         "history_count": len(_list(record.get("history_ids"))),
@@ -319,6 +333,8 @@ def summarize_record(record: Mapping) -> dict:
         "robustness_status": robustness["status"],
         "cpu_seconds": _float_or_none(resources.get("cpu_seconds")),
         "tokens": resources.get("tokens"),
+        "label_quota": resources.get("label_quota"),
+        "resource_used": dict(resources),
         "git_commit": code.get("git_commit"),
         "swanlab_status": swanlab.get("status"),
         "swanlab_url": swanlab.get("url"),
@@ -381,6 +397,20 @@ def load_round_records(root: str | Path) -> list[dict]:
     return records
 
 
+def load_metric_reports(root: str | Path) -> list[dict]:
+    source = Path(root)
+    paths = [source] if source.is_file() else sorted(source.rglob("*.json"))
+    reports = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("schema_version") == DETAILED_METRICS_SCHEMA:
+            reports.append(data)
+    return reports
+
+
 def build_summary(records: Iterable[Mapping]) -> list[dict]:
     rows = [summarize_record(record) for record in records]
     return sorted(
@@ -396,12 +426,68 @@ def build_summary(records: Iterable[Mapping]) -> list[dict]:
 def _cell(value) -> str:
     if value is None:
         return ""
-    if isinstance(value, dict):
+    if isinstance(value, (dict, list, tuple)):
         return json.dumps(value, ensure_ascii=False, sort_keys=True)
     return str(value).replace("|", "\\|").replace("\n", " ")
 
 
-def render_markdown(rows: list[dict]) -> str:
+def _metric_report_for(row: dict, reports: list[dict]) -> dict | None:
+    for report in reports:
+        if (
+            str(report.get("dataset_key")) == str(row.get("dataset_key"))
+            and str(report.get("stage_id")) == str(row.get("stage_id"))
+        ):
+            return report
+    return None
+
+
+def _render_detailed_metrics(row: dict, report: dict) -> list[str]:
+    lines = [
+        f"### {_cell(row.get('dataset_key'))} / round {_cell(row.get('round_index'))} 详细指标",
+        "",
+    ]
+    for side in ("baseline", "candidate"):
+        details = _mapping(report.get(side))
+        task_type = details.get("task_type")
+        if task_type == "classification":
+            lines.append(f"#### {side} classification")
+            per_class = [_mapping(item) for item in _list(details.get("per_class"))]
+            lines.extend(
+                [
+                    "| class | support | precision | recall | F1 |",
+                    "| --- | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for item in per_class:
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        _cell(item.get(name))
+                        for name in ("class_name", "support", "precision", "recall", "f1")
+                    )
+                    + " |"
+                )
+            matrix = _mapping(details.get("confusion_matrix"))
+            classes = _list(matrix.get("classes"))
+            values = _list(matrix.get("values"))
+            lines.extend(["", "混淆矩阵（行=真实，列=预测）：", "", "```text"])
+            lines.append("true\\pred\t" + "\t".join(str(item) for item in classes))
+            for name, values_row in zip(classes, values):
+                lines.append(str(name) + "\t" + "\t".join(str(item) for item in _list(values_row)))
+            lines.extend(["```", ""])
+        elif task_type == "regression":
+            worst = _mapping(details.get("worst_batch"))
+            lines.append(
+                f"{side} worst batch: "
+                f"index={worst.get('batch_index')}, "
+                f"samples={worst.get('samples')}, "
+                f"RMSE={worst.get('rmse')}, MAE={worst.get('mae')}"
+            )
+            lines.append("")
+    return lines
+
+
+def render_markdown(rows: list[dict], metric_reports: list[dict] | None = None) -> str:
     columns = (
         "dataset_key",
         "round_index",
@@ -411,10 +497,17 @@ def render_markdown(rows: list[dict]) -> str:
         "baseline_metric",
         "candidate_metric",
         "delta",
+        "gate_reasons",
+        "parent_checkpoint_sha256",
+        "candidate_checkpoint_sha256",
+        "model_call_ids",
+        "history_ids",
         "final_action",
         "robustness_status",
         "cpu_seconds",
         "tokens",
+        "label_quota",
+        "selected_artifact_id",
         "acceptance_status",
         "swanlab_url",
     )
@@ -442,6 +535,12 @@ def render_markdown(rows: list[dict]) -> str:
                     f"- {finding['severity'].upper()} `{finding['code']}`: {finding['message']}"
                 )
         lines.append("")
+    if metric_reports:
+        lines.extend(["## 分类与回归详细指标", ""])
+        for row in rows:
+            report = _metric_report_for(row, metric_reports)
+            if report:
+                lines.extend(_render_detailed_metrics(row, report))
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -450,7 +549,17 @@ def write_acceptance_report(
     output_dir: str | Path | None = None,
 ) -> dict:
     records = load_round_records(root)
+    metric_reports = load_metric_reports(root)
     rows = build_summary(records)
+    reports_by_stage = {
+        (str(report.get("dataset_key")), str(report.get("stage_id"))): report
+        for report in metric_reports
+    }
+    for row in rows:
+        row["detailed_metrics_available"] = (
+            str(row.get("dataset_key")),
+            str(row.get("stage_id")),
+        ) in reports_by_stage
     source = Path(root)
     default_parent = source.parent if source.is_file() else source
     destination = Path(output_dir) if output_dir else default_parent / "member5-report"
@@ -468,6 +577,7 @@ def write_acceptance_report(
                 "warning_count": sum(row["acceptance_status"] == "warning" for row in rows),
                 "fail_count": sum(row["acceptance_status"] == "fail" for row in rows),
                 "rows": rows,
+                "metric_reports": metric_reports,
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -476,11 +586,13 @@ def write_acceptance_report(
         + "\n",
         encoding="utf-8",
     )
-    markdown_path.write_text(render_markdown(rows), encoding="utf-8")
+    markdown_path.write_text(render_markdown(rows, metric_reports), encoding="utf-8")
     columns = (
         "record_id",
         "run_id",
         "dataset_key",
+        "task_id",
+        "stage_id",
         "round_index",
         "task_type",
         "action",
@@ -491,6 +603,11 @@ def write_acceptance_report(
         "baseline_metric",
         "candidate_metric",
         "delta",
+        "parent_checkpoint_sha256",
+        "candidate_checkpoint_sha256",
+        "gate_reasons",
+        "model_call_ids",
+        "history_ids",
         "selected_artifact_id",
         "model_call_count",
         "history_count",
@@ -503,12 +620,16 @@ def write_acceptance_report(
         "robustness_status",
         "cpu_seconds",
         "tokens",
+        "label_quota",
+        "baseline_metrics",
+        "candidate_metrics",
         "git_commit",
         "swanlab_status",
         "swanlab_url",
         "acceptance_status",
         "error_count",
         "warning_count",
+        "detailed_metrics_available",
     )
     with csv_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")

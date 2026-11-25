@@ -25,7 +25,8 @@
     "code",
     "history_ids",
     "model_call_ids",
-    "swanlab"
+    "swanlab",
+    "acceptance"
   ],
   "properties": {
     "schema_version": {"const": "round-record.v1"},
@@ -100,6 +101,25 @@
         "experiment_name": {"type": "string"},
         "url": {"type": ["string", "null"]},
         "error": {"type": "string"}
+      }
+    },
+    "acceptance": {
+      "type": "object",
+      "required": ["status", "error_count", "warning_count", "adaptive", "findings"],
+      "properties": {
+        "status": {
+          "enum": ["pass", "warning", "fail", "unknown"]
+        },
+        "error_count": {"type": "integer", "minimum": 0},
+        "warning_count": {"type": "integer", "minimum": 0},
+        "adaptive": {"type": "object"},
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["severity", "code", "message"]
+          }
+        }
       }
     }
   }

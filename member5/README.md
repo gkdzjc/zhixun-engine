@@ -10,6 +10,8 @@
   默认离线；设置 `SWANLAB_MODE=online` 时尝试上传 SwanLab。
 - `member5.robustness`：按分组确定性拆分验证集，分别比较父模型和候选模型。
   它只记录稳健性风险，不擅自改变现有 `promote / rollback` 结论。
+- `member5.metrics`：生成分类逐类 precision/recall/F1、Macro 指标和混淆矩阵；
+  回归额外记录最差批次 RMSE/MAE。详细指标保存在独立审计文件中，不改变门控。
 - `member5.audit`：检查父/候选哈希、真实调用 ID、指标方向、门控理由和
   自适应候选试验，并生成 Markdown、CSV、JSON 三种验收汇总。
 
@@ -70,6 +72,15 @@ round-summary.json
 round-summary.md
 round-summary.csv
 ```
+
+启用了 `detailed_metrics` 后，每轮还会生成：
+
+```text
+/workspace/records/member5-metrics/metrics-<task>-<round>.json
+```
+
+该文件包含父模型和候选模型的逐类 recall、precision、F1、混淆矩阵或回归
+最差批次。汇总 Markdown 会自动附上分类混淆矩阵。
 
 如果用于提交前门禁，可增加 `--fail-on-error`。该选项只根据证据完整性和
 标准字段判断，不会把尚未运行的平台实验当成已通过。

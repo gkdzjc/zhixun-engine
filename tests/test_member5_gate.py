@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import uuid
@@ -179,6 +180,94 @@ def test_evaluation_gate_turns_candidate_load_failure_into_rollback(tmp_path):
     result = gate.evaluate_and_commit(stage_bundle, candidate, active, gate_dict())
     assert result.gate == "rollback"
     assert "candidate evaluation failed" in result.reasons[0]
+
+
+def test_evaluation_gate_rejects_candidate_with_wrong_parent_hash(tmp_path):
+    stage_bundle = bundle()
+    active_payload = b"active-checkpoint"
+    candidate_payload = b"candidate-checkpoint"
+    active = active_model(stage_bundle.task_id, active_payload)
+    candidate = replace(
+        candidate_model(stage_bundle, active, candidate_payload),
+        parent_checkpoint_sha256="sha256:" + "f" * 64,
+    )
+    active_path = tmp_path / "active.npz"
+    active_path.write_bytes(active_payload)
+    gate = EvaluationGate(
+        checkpoint_evaluator=lambda _path, _bundle: {"macro_f1": 0.99}
+    )
+    gate.bind_round(SimpleNamespace(checkpoint_path=active_path))
+    result = gate.evaluate_and_commit(stage_bundle, candidate, active, gate_dict())
+    assert result.gate == "rollback"
+    assert "parent checkpoint" in result.reasons[0]
+
+
+def test_evaluation_gate_rejects_invalid_candidate_metric_format(tmp_path):
+    stage_bundle = bundle()
+    active_payload = b"active-checkpoint"
+    candidate_payload = b"candidate-checkpoint"
+    active = active_model(stage_bundle.task_id, active_payload)
+    candidate = candidate_model(stage_bundle, active, candidate_payload)
+    active_path = tmp_path / "active.npz"
+    active_path.write_bytes(active_payload)
+
+    def evaluator(path, _bundle):
+        if Path(path).read_bytes() == candidate_payload:
+            return ["not", "a", "metric", "map"]
+        return {"macro_f1": 0.72, "accuracy": 0.88}
+
+    gate = EvaluationGate(checkpoint_evaluator=evaluator)
+    gate.bind_round(SimpleNamespace(checkpoint_path=active_path))
+    result = gate.evaluate_and_commit(stage_bundle, candidate, active, gate_dict())
+    assert result.gate == "rollback"
+    assert "metrics must be an object" in result.reasons[0]
+
+
+def test_detailed_metrics_are_written_without_changing_gate(tmp_path, monkeypatch):
+    stage_bundle = bundle()
+    active_payload = b"active-checkpoint"
+    candidate_payload = b"candidate-checkpoint"
+    active = active_model(stage_bundle.task_id, active_payload)
+    candidate = candidate_model(stage_bundle, active, candidate_payload)
+    active_path = tmp_path / "active.npz"
+    active_path.write_bytes(active_payload)
+    monkeypatch.setenv("CONTEST_WORK", str(tmp_path / "work"))
+
+    class DetailedEvaluator:
+        score = 0.72
+
+        def __call__(self, path, _bundle):
+            return {"macro_f1": self.score}
+
+    detailed = DetailedEvaluator()
+
+    def detail_evaluator(path, received_bundle):
+        is_candidate = Path(path).read_bytes() == candidate_payload
+        score = 0.75 if is_candidate else 0.72
+        return (
+            {"macro_f1": score},
+            {
+                "task_type": "classification",
+                "stage_id": received_bundle.stage_id,
+                "metrics": {"macro_f1": score},
+                "per_class": [],
+                "confusion_matrix": {"classes": ["x", "y"], "values": [[1, 0], [0, 1]]},
+            },
+        )
+
+    gate = EvaluationGate(checkpoint_evaluator=detailed)
+    gate._detailed_checkpoint_evaluator = detail_evaluator
+    gate.bind_round(SimpleNamespace(checkpoint_path=active_path))
+    result = gate.evaluate_and_commit(
+        stage_bundle,
+        candidate,
+        active,
+        gate_dict(detailed_metrics={"enabled": True}),
+    )
+    assert result.gate == "promote"
+    reports = list((tmp_path / "work" / "records" / "member5-metrics").glob("*.json"))
+    assert len(reports) == 1
+    assert detailed.score == 0.72
 
 
 def test_member5_config_registers_gate():

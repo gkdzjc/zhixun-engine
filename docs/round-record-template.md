@@ -20,6 +20,16 @@
 | `resources` | CPU、Token、标注预算及本轮评测成本 |
 | `code.git_commit` | 可追溯代码版本 |
 | `swanlab` | 本地或在线记录状态；在线时包含公开链接 |
+| `acceptance` | 自动证据检查结果、警告和错误列表 |
+
+详细分类/回归指标不塞进门控合同，而是写入：
+
+```text
+records/member5-metrics/metrics-<task>-<round>.json
+```
+
+其中分类包含逐类 precision/recall/F1 和混淆矩阵，回归包含逐批及最差批次
+RMSE/MAE。`member5_report.py` 会把它们合并到 Markdown 报告。
 
 ## 最小示例
 

@@ -47,6 +47,8 @@
   分折结果保存为 `members/evaluation/robustness-*.json`；门控结论保持原规则。
 - `member5/audit.py`：检查真实调用回执、历史引用、Git 提交号、数据哈希、
   父/候选绑定、指标方向、门控理由、SwanLab 状态和自适应训练试验。
+- `member5/metrics.py`：为分类任务输出逐类 precision/recall/F1、Macro
+  precision/recall 和混淆矩阵；为回归任务输出最差批次 RMSE/MAE。
 - `scripts/member5_report.py`：从轮次 JSON 生成 Markdown、CSV、JSON 总表。
 - `tests/test_member5_audit.py` 与 `tests/test_member5_robustness.py`：覆盖
   自适应试验摘要、证据缺失、分组分折和门控兼容性。
@@ -58,7 +60,7 @@
 本分支完整测试结果（Windows，`PYTHONUTF8=1`）：
 
 ```text
-110 passed, 1 skipped
+118 passed, 1 skipped
 ```
 
 跳过项是 Windows 当前账户无法创建符号链接的既有测试。该结果不代表真实平台
