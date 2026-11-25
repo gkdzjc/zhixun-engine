@@ -36,3 +36,30 @@
 成员 4 的真实 `train_candidate` 尚未合并到当前整合分支。成员 5 已通过测试训练器验证
 上线与回滚集成路径，但真实工业候选模型的完整训练收益仍需在成员 4 接口合并后进行
 一次正式演练。
+
+## 2026-11-25 新增验收能力
+
+新增代码和离线测试如下，尚未声称完成任何平台轮次：
+
+- `member5/robustness.py`：按 `group_ids` 确定性拆成两折，分别比较父模型和
+  候选模型。结果状态为 `robust`、`warning` 或 `insufficient`。
+- `member5/evaluator.py`：配置启用后，把稳健性摘要加入门控理由，并把完整
+  分折结果保存为 `members/evaluation/robustness-*.json`；门控结论保持原规则。
+- `member5/audit.py`：检查真实调用回执、历史引用、Git 提交号、数据哈希、
+  父/候选绑定、指标方向、门控理由、SwanLab 状态和自适应训练试验。
+- `scripts/member5_report.py`：从轮次 JSON 生成 Markdown、CSV、JSON 总表。
+- `tests/test_member5_audit.py` 与 `tests/test_member5_robustness.py`：覆盖
+  自适应试验摘要、证据缺失、分组分折和门控兼容性。
+
+这些功能可以基于原 `feature/member5-evaluation-logging` 分支独立评审。
+成员 2–4 的新分支尚未合并，因此自适应试验的真实运行数据仍需等整合分支和
+平台试运行完成后填入。
+
+本分支完整测试结果（Windows，`PYTHONUTF8=1`）：
+
+```text
+110 passed, 1 skipped
+```
+
+跳过项是 Windows 当前账户无法创建符号链接的既有测试。该结果不代表真实平台
+轮次已经通过。

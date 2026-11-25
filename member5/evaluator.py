@@ -10,6 +10,8 @@ from __future__ import annotations
 import tempfile
 import time
 import uuid
+import json
+import os
 from pathlib import Path
 from typing import Callable
 
@@ -19,6 +21,7 @@ from zhixun_harness.contracts import ActiveModel, CandidateModel, Evaluation, St
 from zhixun_harness.errors import EvaluationError
 from zhixun_harness.hashing import sha256_bytes
 from zhixun_harness.official import import_baselines
+from .robustness import evaluate_robustness, format_robustness_summary
 
 
 METRIC_DIRECTIONS = {
@@ -149,6 +152,25 @@ class EvaluationGate:
     def bind_round(self, context):
         self.context = context
 
+    def _write_robustness_audit(self, bundle, result):
+        member_dir = getattr(self.context, "member_dir", None)
+        if not callable(member_dir) or result is None:
+            return
+        try:
+            folder = member_dir("evaluation")
+            filename = f"robustness-{bundle.stage_id}.json".replace("/", "-").replace("\\", "-")
+            path = folder / filename
+            temporary = path.with_name(path.name + f".tmp-{uuid.uuid4().hex}")
+            temporary.write_text(
+                json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+                + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, path)
+        except Exception:
+            # Audit evidence must never hide the primary gate decision.
+            pass
+
     def _rejected(
         self,
         bundle: StageBundle,
@@ -254,11 +276,37 @@ class EvaluationGate:
                 elapsed=time.process_time() - started,
             )
 
+        robustness = None
         try:
             with tempfile.TemporaryDirectory(prefix="zhixun-candidate-") as directory:
                 checkpoint = Path(directory) / "checkpoint.npz"
                 checkpoint.write_bytes(payload)
                 candidate_metrics = self._checkpoint_evaluator(checkpoint, target)
+                settings = gate.get("robustness_audit")
+                if isinstance(settings, dict) and settings.get("enabled") is True:
+                    try:
+                        robustness = evaluate_robustness(
+                            checkpoint_evaluator=self._checkpoint_evaluator,
+                            baseline_path=self.context.checkpoint_path,
+                            candidate_path=checkpoint,
+                            bundle=target,
+                            metric_name=metric_name,
+                            direction=direction,
+                            folds=int(settings.get("folds", 2)),
+                            min_delta=min_delta,
+                            max_fold_regression=float(
+                                settings.get("max_fold_regression", max_regression)
+                            ),
+                            baseline_metrics=baseline_metrics,
+                            candidate_metrics=candidate_metrics,
+                        )
+                    except Exception as exc:
+                        robustness = {
+                            "schema_version": "member5-robustness.v1",
+                            "status": "insufficient",
+                            "reason": f"{type(exc).__name__}: {exc}"[:400],
+                            "folds": [],
+                        }
         except Exception as exc:
             return self._rejected(
                 bundle,
@@ -277,6 +325,10 @@ class EvaluationGate:
             min_delta=min_delta,
             max_regression=max_regression,
         )
+        reasons = list(reasons)
+        if robustness is not None:
+            reasons.append(format_robustness_summary(robustness))
+            self._write_robustness_audit(target, robustness)
         return Evaluation(
             evaluation_id=f"eval-{uuid.uuid4().hex}",
             task_id=bundle.task_id,
@@ -288,7 +340,7 @@ class EvaluationGate:
             metric_name=metric_name,
             delta=float(delta),
             gate=decision,
-            reasons=reasons,
+            reasons=tuple(reasons),
             cost={
                 "cpu_seconds": max(0.0, float(time.process_time() - started)),
                 "tokens": 0,

@@ -1,5 +1,15 @@
 """Member 5 evaluation, promotion gate and experiment records."""
 
 from .evaluator import EvaluationGate, compare_metrics
+from .audit import acceptance_packet, build_summary, write_acceptance_report
+from .robustness import evaluate_robustness, split_bundle_folds
 
-__all__ = ["EvaluationGate", "compare_metrics"]
+__all__ = [
+    "EvaluationGate",
+    "compare_metrics",
+    "acceptance_packet",
+    "build_summary",
+    "write_acceptance_report",
+    "evaluate_robustness",
+    "split_bundle_folds",
+]

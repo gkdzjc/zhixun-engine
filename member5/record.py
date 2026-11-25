@@ -10,8 +10,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import uuid
 from pathlib import Path
+
+from .audit import acceptance_packet
 
 
 RECORD_SCHEMA = "round-record.v1"
@@ -37,6 +40,39 @@ def _atomic_write(path: Path, data: dict):
         encoding="utf-8",
     )
     temporary.replace(path)
+
+
+def resolve_git_commit() -> str | None:
+    """Resolve the code commit without requiring Git inside the contest image."""
+
+    for name in ("ZHIXUN_GIT_COMMIT", "GIT_COMMIT", "SOURCE_VERSION"):
+        value = os.environ.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for candidate in (
+        Path("/app/GIT_COMMIT"),
+        Path("/workspace/GIT_COMMIT"),
+        Path(__file__).resolve().parents[1] / "GIT_COMMIT",
+    ):
+        try:
+            value = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parents[1],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = completed.stdout.strip()
+    return value or None
 
 
 def _flatten_metrics(prefix: str, metrics: dict | None, output: dict):
@@ -72,14 +108,21 @@ def _upload_swanlab(record: dict) -> dict:
                 "dataset_key": record["dataset_key"],
                 "stage_id": record["stage_id"],
                 "git_commit": record["code"]["git_commit"],
+                "task_type": record["data"]["validation"].get("task_type"),
                 "action": record["decision"]["action"],
                 "final_action": record["final_action"],
+                "metric_name": record["metrics"]["metric_name"],
+                "selected_plan": record["acceptance"]["adaptive"]["selected_plan"],
+                "adaptive_trial_count": record["acceptance"]["adaptive"]["trial_count"],
+                "robustness_status": record["acceptance"]["adaptive"]["robustness_status"],
             },
         )
         metrics = {"decision/promoted": int(record["final_action"] == "promote")}
         _flatten_metrics("before", record["metrics"]["baseline"], metrics)
         _flatten_metrics("candidate", record["metrics"]["candidate"], metrics)
         _flatten_metrics("cost", record["resources"]["used"], metrics)
+        if isinstance(record["metrics"].get("delta"), (int, float)):
+            metrics["decision/improvement"] = float(record["metrics"]["delta"])
         swanlab.log(metrics)
         swanlab.finish()
         return {
@@ -174,7 +217,7 @@ def write_round_record(
             ),
         },
         "code": {
-            "git_commit": os.environ.get("ZHIXUN_GIT_COMMIT"),
+            "git_commit": resolve_git_commit(),
             "source_sha256": bundle_record.get("source_sha256"),
             "canonical_sha256": bundle_record.get("canonical_sha256"),
         },
@@ -182,6 +225,7 @@ def write_round_record(
         "model_call_ids": list(model_call_ids),
         "swanlab": {"mode": "offline", "status": "local_only"},
     }
+    record["acceptance"] = acceptance_packet(record)
 
     root = Path(
         output_root
@@ -196,6 +240,7 @@ def write_round_record(
     _atomic_write(path, record)
 
     record["swanlab"] = _upload_swanlab(record)
+    record["acceptance"] = acceptance_packet(record)
     _atomic_write(path, record)
     with (root / "index.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(
@@ -206,6 +251,10 @@ def write_round_record(
                     "dataset_key": record["dataset_key"],
                     "round_index": record["round_index"],
                     "final_action": record["final_action"],
+                    "selected_plan": record["acceptance"]["adaptive"]["selected_plan"],
+                    "acceptance_status": record["acceptance"]["status"],
+                    "error_count": record["acceptance"]["error_count"],
+                    "warning_count": record["acceptance"]["warning_count"],
                     "path": path.name,
                     "swanlab_status": record["swanlab"]["status"],
                 },
