@@ -76,6 +76,7 @@ class RoundContext:
     new_validation_rows: object = None
     gateway: object = None
     gate: dict = field(default_factory=dict)
+    training_policy: dict = field(default_factory=dict)
     supported_actions: tuple = ("no_update",)
     estimate_training_cost: object = None
 

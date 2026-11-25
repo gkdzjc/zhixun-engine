@@ -37,22 +37,23 @@ def test_full_config_registers_every_pipeline_interface():
     assert "CONTEST_CONFIG=/app/configs/harness.full.json" in dockerfile
 
 
-def test_full_a_round_trains_evaluates_and_promotes(monkeypatch, tmp_path):
+def test_full_a_adaptive_round_trains_evaluates_and_promotes(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTEST_WORK", str(tmp_path / "work"))
     config = load_config(FULL_CONFIG)
     rnd, _output = round_object(
         2,
         decision={
-            "action": "finetune",
-            "params": {"epochs": 1, "seed": 42},
-            "rationale": "全系统集成测试：从官方父模型续训一轮。",
+            "action": "adaptive_update",
+            "params": {"max_candidates": 2, "max_epochs": 5, "seed": 42},
+            "rationale": "全系统集成测试：在预算内比较两个A包候选。",
         },
     )
 
     result = run_round(rnd, config=config)
 
-    assert result["decision"].action == "finetune"
+    assert result["decision"].action == "adaptive_update"
     assert result["candidate"] is not None
+    assert result["candidate"].config["selected_plan"]["name"]
     assert result["evaluation"] is not None
     assert result["evaluation"].gate == "promote"
     assert result["evaluation"].candidate_metrics["macro_f1"] > (

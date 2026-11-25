@@ -36,7 +36,7 @@
 → round_runner
 → member2 漂移诊断
 → member3 Qwen 决策与参数校验
-→ member4 工业模型续训
+→ member4 在预算内比较少量候选并逐 epoch 选优
 → member5 候选评测与上线门控
 → submit_candidate / save_state / finish
 ```

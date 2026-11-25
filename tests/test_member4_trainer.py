@@ -29,6 +29,12 @@ PACKAGES = [
 
 def make_decision(*, action="finetune", seed=42, **params) -> Decision:
     training_params = {"epochs": 1, "seed": seed, **params}
+    if action == "adaptive_update":
+        training_params = {
+            "max_candidates": params.get("max_candidates", 2),
+            "max_epochs": params.get("max_epochs", 5),
+            "seed": seed,
+        }
     if action in {"no_update", "rollback"}:
         training_params = {}
     return Decision(
@@ -80,6 +86,10 @@ def load_case(key: str, folder: str):
         normalize_stage(source.read(descriptor), source.profile),
         descriptor.stage_id,
     )
+    validation = bind_stage(
+        normalize_stage(source.read_validation(), source.profile),
+        descriptor.stage_id + "-validation",
+    )
 
     checkpoint_sha = sha256_bytes(checkpoint_path.read_bytes())
     active = ActiveModel(
@@ -91,8 +101,14 @@ def load_case(key: str, folder: str):
         reason="initial",
     )
     context = SimpleNamespace(
+        dataset_key=key,
         checkpoint_path=checkpoint_path,
         active=active,
+        eval_bundle=validation,
+        gate={
+            "metric_name": "macro_f1" if model.meta["task"] == "classification" else "rmse",
+            "direction": "maximize" if model.meta["task"] == "classification" else "minimize",
+        },
         new_rows=SimpleNamespace(
             new_mask=np.ones(bundle.sample_count, dtype=bool),
         ),
@@ -192,6 +208,47 @@ def test_recent_action_uses_only_tail_rows():
     selected_rows = max(1, int(bundle.sample_count * 0.2))
     expected_batches = math.ceil(selected_rows / model.meta["batch_size"])
     assert continued.meta["steps"] - original_steps == expected_batches
+
+
+@pytest.mark.parametrize("key,folder", PACKAGES)
+def test_adaptive_update_selects_best_epoch_across_task_portfolio(key, folder):
+    model, bundle, active, context, parent_path = load_case(key, folder)
+    trainer = make_trainer(context)
+    before_parent_bytes = parent_path.read_bytes()
+
+    candidate = trainer.train_candidate(
+        bundle,
+        make_decision(action="adaptive_update", seed=model.meta["seed"], max_epochs=5),
+        active,
+        budget(),
+    )
+
+    assert candidate is not None
+    assert candidate.config["action"] == "adaptive_update"
+    assert candidate.config["selected_plan"]["name"]
+    assert len(candidate.config["trials"]) >= 1
+    assert candidate.parent_checkpoint_sha256 == active.checkpoint_sha256
+    assert parent_path.read_bytes() == before_parent_bytes
+
+
+def test_policy_hints_are_task_specific():
+    trainer = CandidateTrainer()
+    assert trainer.policy_hints("A")["metric_name"] == "macro_f1"
+    assert trainer.policy_hints("B")["window_ratio"] == 0.3
+    assert trainer.policy_hints("C")["max_epochs"] == 2
+
+
+def test_adaptive_update_requires_validation_bundle():
+    model, bundle, active, context, _ = load_case(*PACKAGES[0])
+    context.eval_bundle = None
+    trainer = make_trainer(context)
+    with pytest.raises(TrainingError, match="validation bundle"):
+        trainer.train_candidate(
+            bundle,
+            make_decision(action="adaptive_update", seed=model.meta["seed"]),
+            active,
+            budget(),
+        )
 
 
 @pytest.mark.parametrize(

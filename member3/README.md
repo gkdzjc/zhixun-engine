@@ -6,6 +6,8 @@
 ## 已实现
 
 - `LLMDecider.bind_round(context)` / `decide(diagnosis, history, budget)`。
+- 支持 `adaptive_update`：Qwen 选择候选数量、最大 epoch 和预算，成员4在范围内
+  逐 epoch 选优；普通单项训练动作仍保留。
 - 解析成员二标准 Diagnosis 与 notes JSON；模型决定动作与参数，程序严格校验。
 - 单轮最多一次模型调用，使用平台 `ModelGateway`；输出上限遵循平台限制。
 - 拒绝重复 JSON 键、NaN/Inf、额外字段、非法动作、参数越界、不可执行训练和超预算成本。

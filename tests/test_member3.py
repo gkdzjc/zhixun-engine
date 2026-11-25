@@ -40,11 +40,12 @@ def diagnosis():
                      "retrain_full", (), notes=json.dumps(notes))
 
 
-def setup_decider(tmp_path, gateway=None, actions=("no_update", "finetune", "retrain_full", "retrain_recent"), cost=2):
+def setup_decider(tmp_path, gateway=None, actions=("no_update", "adaptive_update", "finetune", "retrain_full", "retrain_recent"), cost=2):
     state = RoundState(tmp_path)
     decider = LLMDecider()
     decider.bind_round(SimpleNamespace(gateway=gateway or Gateway(), supported_actions=actions,
-                                       estimate_training_cost=lambda action, params: cost, member_dir=state.member_dir))
+                                       estimate_training_cost=lambda action, params: cost,
+                                       training_policy={"B": {"max_epochs": 3}}, member_dir=state.member_dir))
     budget = BudgetState.from_config({"tokens": 50000, "cpu_seconds": 100})
     return decider, budget
 
@@ -72,6 +73,8 @@ def test_model_changes_rule_and_keeps_receipt(tmp_path, diagnosis):
     json.dumps({"action": "finetune", "params": {"epochs": 5, "seed": 1, "learning_rate": -1}, "rationale": "x"}),
     json.dumps({"action": "retrain_recent", "params": {"epochs": 5, "seed": 1, "window_ratio": 0}, "rationale": "x"}),
     json.dumps({"action": "finetune", "params": {"epochs": 5}, "rationale": "x"}),
+    json.dumps({"action": "adaptive_update", "params": {"max_candidates": 0, "max_epochs": 5, "seed": 1}, "rationale": "x"}),
+    json.dumps({"action": "adaptive_update", "params": {"max_candidates": 2, "seed": 1}, "rationale": "x"}),
 ])
 def test_invalid_reply_uses_validated_rule_once(tmp_path, diagnosis, reply):
     gateway = Gateway(reply)
@@ -80,6 +83,21 @@ def test_invalid_reply_uses_validated_rule_once(tmp_path, diagnosis, reply):
     assert result.action == "retrain_full"
     assert decider.last_record["status"] == "fallback"
     assert len(gateway.calls) == 1
+
+
+def test_adaptive_update_is_valid_and_uses_trainer_cost(tmp_path, diagnosis):
+    reply = json.dumps({
+        "action": "adaptive_update",
+        "params": {"max_candidates": 2, "max_epochs": 3, "seed": 42},
+        "rationale": "在预算内比较两个低成本候选。",
+    })
+    decider, budget = setup_decider(tmp_path, Gateway(reply))
+    result = decider.decide(diagnosis, [], budget)
+    assert result.action == "adaptive_update"
+    assert result.params == {"max_candidates": 2, "max_epochs": 3, "seed": 42}
+    assert result.estimated_cost["cpu_seconds"] == 2.0
+    prompt = decider.last_record["messages"][1]["content"]
+    assert "training_policy" in prompt
 
 
 @pytest.mark.parametrize("mode", ["no_trainer", "unknown", "bad_notes", "no_cpu", "cost_too_high", "missing_estimate"])

@@ -72,8 +72,10 @@ class ModelGateway(Protocol):
 | `CandidateModel` | `checkpoint_uri`、`checkpoint_sha256`、`parent_checkpoint_sha256`、`training_metrics`、`config`、`seed` |
 | `Evaluation` | `candidate_id`、`baseline_metrics`、`candidate_metrics`、`metric_name`、`delta`、`gate` |
 
-`action` 只能是 `no_update`、`retrain_full`、`retrain_recent`、`finetune`、
-`rollback`。`params` 的允许项在 `contracts.Decision` 中校验。
+`action` 只能是 `no_update`、`adaptive_update`、`retrain_full`、
+`retrain_recent`、`finetune`、`rollback`。`adaptive_update` 使用
+`max_candidates`、`max_epochs` 和 `seed`，由成员4在当前任务的少量候选计划中
+逐 epoch 选优。其余参数由 `contracts.Decision` 严格校验。
 
 `gate` 只能是 `promote`、`keep`、`rollback`。
 

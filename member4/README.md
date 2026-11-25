@@ -14,11 +14,31 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 | 动作 | 数据与训练方式 |
 | --- | --- |
 | `no_update` | 不产生候选 |
+| `adaptive_update` | 在预算内训练少量任务级候选，逐 epoch 验证并返回最佳 checkpoint |
 | `finetune` | 从当前父检查点使用当前训练批次续训 |
 | `retrain_full` | 从当前父检查点使用当前完整训练批次续训 |
 | `retrain_recent` | 从当前父检查点使用当前批次末尾 `window_ratio` 比例的数据续训 |
 
 `retrain_full` 不是重新初始化模型。所有训练动作都必须继承平台提供的父检查点。
+
+`adaptive_update` 的决策参数为：
+
+```json
+{"max_candidates": 2, "max_epochs": 3, "seed": 42}
+```
+
+成员4根据数据包生成最多 `max_candidates` 个低成本计划，每个计划都从同一个
+父检查点重新开始。每个训练 epoch 后都在公开验证集上评测，只保留该计划中
+指标最好的 checkpoint，再在不同计划之间选择最终候选。候选仍必须经过成员5
+的非回归门控才能上线。
+
+当前默认计划：
+
+| 任务 | 候选计划 | 选择指标 |
+| --- | --- | --- |
+| A | 全量1 epoch；全量最多5 epoch | Macro-F1 |
+| B | 最近30%，最多1 epoch；最近30%，最多3 epoch | RMSE |
+| C | 最近20%，最多2 epoch；全量1 epoch | RMSE |
 
 ## 安全约束
 
@@ -28,6 +48,8 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 - 不修改、不覆盖父检查点。
 - 候选文件在临时目录生成，通过 `CandidateModel.checkpoint_bytes` 交给 Harness。
 - 训练失败抛出 `TrainingError`，由外层保留当前模型。
+- 每轮的候选计划、逐 epoch 指标、选中策略和失败原因写入
+  `members/training/latest.json` 与 `audit.jsonl`。
 
 ## 接入
 
