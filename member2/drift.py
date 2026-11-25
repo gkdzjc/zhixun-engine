@@ -34,7 +34,7 @@ from ._compat import import_baselines
 
 from . import signals as sig
 
-VERSION = "member2-drift-v1"
+VERSION = "member2-drift-v2"
 MAX_ROWS = 50_000          # per side for distribution tests (C has 113k training rows)
 HISTORY_KEEP = 30
 UNLIMITED = 1e15           # Diagnosis.budget_remaining must be numbers; None limit -> this
@@ -214,6 +214,9 @@ class DriftDiagnoser:
             "rows": {"total": int(len(x)), "new": int(len(x_new)) if x_new is not None else 0},
             "signals": {k: (_r(v) if isinstance(v, float) else v) for k, v in cov.items()},
             "top_features": top, "rule": why, "epochs_hint": epochs,
+            "model_seed": _model_seed(model),
+            "new_fraction": _r(float(mask.mean())) if split == "old_vs_new_train" else None,
+            "update_hint": _update_hint(severity, recommendation, ctx),
             "trend": history[-4:], "budget_warnings": exhausted,
             "model": "loaded" if model is not None else model_problem,
             "cpu_s": round(time.process_time() - started, 3),
@@ -367,6 +370,38 @@ def _sample(x, rng):
 
 def _r(value, digits=4):
     return None if value is None else round(float(value), digits)
+
+
+def _model_seed(model):
+    """The parent checkpoint's seed: member 4 only resumes training with that seed."""
+    try:
+        return int(model.meta["seed"]) if model is not None else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+LIGHT_SEARCH = {"max_candidates": 1, "max_epochs": 1}
+
+
+def _update_hint(severity, recommendation, ctx):
+    """How big member 4's adaptive search should be this round (a hint for member 3 / Qwen).
+
+    Measured with ``member2.compare`` (A and C, 3 seeds): on rounds without a measurable
+    drop a one-candidate, one-epoch search scored the same as the full search and used less
+    CPU; on degraded rounds the full task default is needed.  Returns None when the trainer
+    does not offer ``adaptive_update``.
+    """
+    supported = tuple(getattr(ctx, "supported_actions", ()) or ())
+    if "adaptive_update" not in supported:
+        return None
+    policy = getattr(ctx, "training_policy", {}) or {}
+    if severity in ("mild", "severe"):
+        size = {"max_candidates": int(policy.get("max_candidates", 2)),
+                "max_epochs": int(policy.get("max_epochs", 3))}
+        return {"action": "adaptive_update", **size, "why": "measurable drop: full search"}
+    if severity == "none" and recommendation in ("finetune", "retrain_full", "retrain_recent"):
+        return {"action": "adaptive_update", **LIGHT_SEARCH, "why": "no drop: light search, gate decides"}
+    return {"action": "no_update", "why": "no drop and no spare budget, or not enough evidence"}
 
 
 def _fit_notes(report: dict, limit: int = 3900) -> str:
