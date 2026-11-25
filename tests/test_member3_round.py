@@ -9,11 +9,11 @@ from contest_harness.errors import HarnessError as SDKError
 from zhixun_harness.round_runner import run_round
 from zhixun_harness.config import load_config
 from zhixun_harness.official import OfficialPredictor
-from tests.test_round_protocol import MemoryWriter, PACKAGE, WorkspaceHost, build_start
+from tests.test_round_protocol import MemoryWriter, PACKAGES, PACKAGE, WorkspaceHost, build_start
 
 
-def round_object(index, state_path=None, decision=None):
-    start = build_start(index)
+def round_object(index, state_path=None, decision=None, *, dataset_key="A", start=None):
+    start = dict(build_start(index, dataset_key=dataset_key) if start is None else start)
     start["max_output_tokens"] = 512
     if state_path:
         start["state_path"] = str(state_path)
@@ -27,7 +27,7 @@ def round_object(index, state_path=None, decision=None):
     writer = MemoryWriter(host)
     rnd = Round(start, writer.reader, writer)
     # Test-only mount redirection; ParentView.path still performs actual digest verification.
-    rnd.parent.root = PACKAGE
+    rnd.parent.root = PACKAGES[dataset_key]
     return rnd, writer.output
 
 

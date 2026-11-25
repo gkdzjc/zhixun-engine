@@ -62,3 +62,26 @@ def test_full_a_adaptive_round_trains_evaluates_and_promotes(monkeypatch, tmp_pa
     assert result["final_action"] == "promote"
     assert result["selected_artifact_id"] == "model-2"
     assert list((tmp_path / "work" / "records").glob("*.json"))
+
+
+def test_full_b_pruned_candidate_passes_member5_gate(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONTEST_WORK", str(tmp_path / "work"))
+    config = load_config(FULL_CONFIG)
+    rnd, _output = round_object(
+        2,
+        dataset_key="B",
+        decision={
+            "action": "adaptive_update",
+            "params": {"max_candidates": 3, "max_epochs": 5, "seed": 42},
+            "rationale": "全系统集成测试：比较近期微调与结构化剪枝候选。",
+        },
+    )
+
+    result = run_round(rnd, config=config)
+
+    assert result["candidate"].config["selected_plan"]["name"] == "pruned-recent"
+    assert result["evaluation"].gate == "promote"
+    assert result["evaluation"].candidate_metrics["rmse"] < (
+        result["evaluation"].baseline_metrics["rmse"]
+    )
+    assert result["final_action"] == "promote"

@@ -75,7 +75,9 @@ class ModelGateway(Protocol):
 `action` 只能是 `no_update`、`adaptive_update`、`retrain_full`、
 `retrain_recent`、`finetune`、`rollback`。`adaptive_update` 使用
 `max_candidates`、`max_epochs` 和 `seed`，由成员4在当前任务的少量候选计划中
-逐 epoch 选优。其余参数由 `contracts.Decision` 严格校验。
+逐 epoch 选优。候选可以包含数据窗口、结构化剪枝和历史回放等通用变换；改变
+MLP宽度时必须显式迁移父权重并在候选配置与审计中记录迁移信息。其余参数由
+`contracts.Decision` 严格校验。
 
 `gate` 只能是 `promote`、`keep`、`rollback`。
 

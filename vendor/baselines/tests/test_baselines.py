@@ -132,9 +132,12 @@ class CPUBaselineTests(unittest.TestCase):
     def test_classification_labels_and_b_provenance_are_explicit(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);train,val=self.files(root,'classification',['Normal','Degrading','SevereFault'])
-            with self.assertRaises(ValueError):train_run('B',train,val,root/'missing',epochs=1)
+            profile=root/'b-classification.json';profile.write_text(json.dumps({
+                'profile':'B','task':'classification','classes':['Normal','Degrading','SevereFault'],
+                'hidden':24,'seed':42,'learning_rate':.003,'batch_size':128,'epochs':15}))
+            with self.assertRaises(ValueError):train_run(profile,train,val,root/'missing',epochs=1)
             provenance=root/'labels.json';provenance.write_text(json.dumps({'status':'draft','method':'test fixture labels; not committee approval'}))
-            report=train_run('B',train,val,root/'baseline',epochs=1,label_provenance=provenance)
+            report=train_run(profile,train,val,root/'baseline',epochs=1,label_provenance=provenance)
             self.assertEqual(report['label_provenance']['declared_status'],'draft')
             model=Model.load(root/'baseline/checkpoint.npz')
             response=predict(model,{'x':1.0,'y':1})

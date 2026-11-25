@@ -11,12 +11,14 @@ import numpy as np
 import pytest
 
 from member4.trainer import CandidateTrainer
+from member4.policy import candidate_plans
 from zhixun_harness.budget import BudgetState
 from zhixun_harness.codec import bind_stage, normalize_stage
 from zhixun_harness.contracts import ActiveModel, Decision, now_utc
 from zhixun_harness.errors import BudgetExceeded, TrainingError
 from zhixun_harness.hashing import sha256_bytes
 from zhixun_harness.official import import_baselines
+from zhixun_harness.round_state import RoundState
 from zhixun_harness.sources import WorkspaceV2Source
 
 
@@ -50,7 +52,7 @@ def make_decision(*, action="finetune", seed=42, **params) -> Decision:
     )
 
 
-def load_case(key: str, folder: str):
+def load_case(key: str, folder: str, state_root=None):
     package_root = Path(folder)
     checkpoint_path = package_root / "checkpoint.npz"
     package = import_baselines()
@@ -113,6 +115,9 @@ def load_case(key: str, folder: str):
             new_mask=np.ones(bundle.sample_count, dtype=bool),
         ),
     )
+    if state_root is not None:
+        state = RoundState(state_root)
+        context.member_dir = state.member_dir
     return model, bundle, active, context, checkpoint_path
 
 
@@ -218,7 +223,12 @@ def test_adaptive_update_selects_best_epoch_across_task_portfolio(key, folder):
 
     candidate = trainer.train_candidate(
         bundle,
-        make_decision(action="adaptive_update", seed=model.meta["seed"], max_epochs=5),
+        make_decision(
+            action="adaptive_update",
+            seed=model.meta["seed"],
+            max_candidates=3,
+            max_epochs=5,
+        ),
         active,
         budget(),
     )
@@ -231,11 +241,86 @@ def test_adaptive_update_selects_best_epoch_across_task_portfolio(key, folder):
     assert parent_path.read_bytes() == before_parent_bytes
 
 
+def test_b_adaptive_search_can_select_structured_pruning():
+    model, bundle, active, context, _ = load_case(*PACKAGES[1])
+    candidate = make_trainer(context).train_candidate(
+        bundle,
+        make_decision(
+            action="adaptive_update",
+            seed=model.meta["seed"],
+            max_candidates=3,
+            max_epochs=5,
+        ),
+        active,
+        budget(),
+    )
+    assert candidate.config["selected_plan"]["transform"]["kind"] == "prune_hidden"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "checkpoint.npz"
+        path.write_bytes(candidate.checkpoint_bytes)
+        continued = import_baselines().model.Model.load(path)
+    assert continued.meta["hidden"] == 8
+    assert continued.meta["migration"]["parent_hidden"] == model.meta["hidden"]
+
+
+def test_replay_buffer_persists_and_becomes_a_candidate(tmp_path):
+    model, bundle, active, context, _ = load_case(*PACKAGES[2], state_root=tmp_path)
+    first = make_trainer(context).train_candidate(
+        bundle,
+        make_decision(
+            action="adaptive_update",
+            seed=model.meta["seed"],
+            max_candidates=2,
+            max_epochs=2,
+        ),
+        active,
+        budget(),
+    )
+    assert first.config["replay_rows_saved"] > 0
+    assert (tmp_path / "members/training/replay.npz").is_file()
+    assert (tmp_path / "members/training/strategy_stats.json").is_file()
+
+    _, second_bundle, second_active, second_context, _ = load_case(
+        *PACKAGES[2], state_root=tmp_path
+    )
+    second = make_trainer(second_context).train_candidate(
+        second_bundle,
+        make_decision(
+            action="adaptive_update",
+            seed=model.meta["seed"],
+            max_candidates=3,
+            max_epochs=2,
+        ),
+        second_active,
+        budget(),
+    )
+    assert any(trial["name"] == "replay-recent" for trial in second.config["trials"])
+    assert second.config["replay_rows_used"] > 0
+
+
 def test_policy_hints_are_task_specific():
     trainer = CandidateTrainer()
     assert trainer.policy_hints("A")["metric_name"] == "macro_f1"
     assert trainer.policy_hints("B")["window_ratio"] == 0.3
     assert trainer.policy_hints("C")["max_epochs"] == 2
+
+
+def test_strategy_history_can_promote_optional_replay_candidate():
+    plans = candidate_plans(
+        "B",
+        max_candidates=3,
+        max_epochs=5,
+        replay_available=True,
+        strategy_stats={
+            "replay-recent": {"mean_improvement": 0.2, "wins": 2},
+            "pruned-recent": {"mean_improvement": -0.1, "wins": 0},
+        },
+    )
+    assert [plan["name"] for plan in plans] == [
+        "recent-short",
+        "recent-selected",
+        "replay-recent",
+    ]
 
 
 def test_adaptive_update_requires_validation_bundle():

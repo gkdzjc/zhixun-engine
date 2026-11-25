@@ -19,7 +19,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / "cpu-a-guide-20261110-v1"
+PACKAGES = {
+    "A": ROOT / "cpu-a-guide-20261110-v1",
+    "B": ROOT / "cpu-b-rul-20261110-v1",
+    "C": ROOT / "cpu-c-guide-20261110-v1",
+}
+PACKAGE = PACKAGES["A"]
 
 
 def read_jsonl(path: Path, limit: int | None = None):
@@ -189,23 +194,27 @@ class Host(WorkspaceHost):
                 pass
 
 
-def build_start(round_index: int) -> dict:
-    checkpoint = PACKAGE / "checkpoint.npz"
+def build_start(round_index: int, dataset_key: str = "A") -> dict:
+    package = PACKAGES[dataset_key]
+    checkpoint = package / "checkpoint.npz"
     sha = "sha256:" + __import__("hashlib").sha256(checkpoint.read_bytes()).hexdigest()
+    from zhixun_harness.official import import_baselines
+
+    model = import_baselines().model.Model.load(checkpoint)
     return {
         "protocol": "contest.harness.workspace.v2",
         "run_id": "test-run",
         "prompt": "public task prompt",
         "prompt_version": "industrial-workspace-flexible-v3",
-        "dataset_key": "A",
+        "dataset_key": dataset_key,
         "round_index": round_index,
         "task_contract": {
-            "task_type": "classification",
-            "classes": ["Ethanol", "Ethylene", "Ammonia", "Acetaldehyde", "Acetone", "Toluene"],
-            "feature_count": 128,
+            "task_type": model.meta["task"],
+            "classes": model.meta["classes"],
+            "feature_count": len(model.meta["paths"]),
             "public_projection": {
-                "train_path": str(PACKAGE / "public" / "train.jsonl"),
-                "validation_path": str(PACKAGE / "public" / "validation.jsonl"),
+                "train_path": str(package / "public" / "train.jsonl"),
+                "validation_path": str(package / "public" / "validation.jsonl"),
             },
         },
         "model_name": "test-model",

@@ -50,7 +50,10 @@ def train_run(profile, train_path, validation_path, output, *, resume=None, epoc
     if not isinstance(stage_id, str) or not stage_id.strip() or len(stage_id) > 128:
         raise ValueError("stage ID must be nonempty and bounded")
     provenance = None
-    if config["profile"] == "B":
+    bearing_rul = config["profile"] == "B" and config["task"] == "regression"
+    if bearing_rul and config.get("target_unit") != "minutes":
+        raise ValueError("B RUL requires target_unit=minutes")
+    if config["profile"] == "B" and config["task"] == "classification":
         if label_provenance is None:
             raise ValueError("B requires explicit label provenance; do not silently derive official health labels from RUL")
         raw = Path(label_provenance).read_bytes()
@@ -70,6 +73,8 @@ def train_run(profile, train_path, validation_path, output, *, resume=None, epoc
     if (model.meta["task"] != config["task"] or model.meta["paths"] != train["paths"] or model.meta["classes"] != classes
             or (resume and model.meta.get("profile") != config["profile"])):
         raise ValueError("checkpoint task, profile, feature schema or classes do not match")
+    if bearing_rul and resume and model.meta.get("target_unit") != "minutes":
+        raise ValueError("B RUL checkpoint must use minutes")
     if resume and seed is not None and seed != model.meta["seed"]:
         raise ValueError("resume must preserve the checkpoint's random seed")
     if resume and config["hidden"] != model.meta["hidden"]:
@@ -77,6 +82,8 @@ def train_run(profile, train_path, validation_path, output, *, resume=None, epoc
     if resume and config["seed"] != model.meta["seed"]:
         raise ValueError("resume profile must preserve the checkpoint's random seed")
     model.meta["profile"] = config["profile"]
+    if bearing_rul:
+        model.meta["target_unit"] = "minutes"
     if learning_rate is not None:
         model.meta["learning_rate"] = learning_rate
     if batch_size is not None:
@@ -120,6 +127,9 @@ def train_run(profile, train_path, validation_path, output, *, resume=None, epoc
                       "requested_epochs": count, "classes": model.meta["classes"]},
                   "source_sha256": {name: sha256((ROOT / name).read_bytes()) for name in ("model.py", "data.py", "train.py", "predict.py")},
                   "label_provenance": provenance, "created_at": datetime.now(timezone.utc).isoformat()}
+        if bearing_rul:
+            report.update(target_unit="minutes", target_origin="remaining_time_from_lifecycle",
+                target_definition="(last_snapshot - current_snapshot) * 1 minute; last observed snapshot has RUL 0")
         (staging / "training.json").write_text(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2) + "\n")
         with (staging / "history.jsonl").open("w") as stream:
             for record in records:
@@ -142,7 +152,7 @@ def main():
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--stage-id", default="baseline")
-    parser.add_argument("--label-provenance", help="Required for B: JSON with status and method; declared approval is not verified here")
+    parser.add_argument("--label-provenance", help="Required only for historical B classification profiles: JSON with status and method")
     args = parser.parse_args()
     if args.epochs is not None and not 1 <= args.epochs <= 10000:
         parser.error("epochs must be in 1..10000")
