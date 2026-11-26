@@ -12,7 +12,15 @@
     "direction": "maximize",
     "min_delta": 0.001,
     "max_regression": 0.02,
-    "min_samples": 2
+    "min_samples": 2,
+    "robustness_audit": {
+      "enabled": true,
+      "folds": 2,
+      "max_fold_regression": 0.02
+    },
+    "detailed_metrics": {
+      "enabled": true
+    }
   },
   "budget": {
     "cpu_seconds": 3600,

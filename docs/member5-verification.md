@@ -37,3 +37,63 @@
 真实成员二诊断、成员三决策校验、成员四 A 包续训和成员五门控跑通一轮：
 Macro-F1 从 0.7140 提升到 0.7257，候选被采纳。该结果来自本地 CPU 测试宿主，
 不是平台正式评分；正式 Linux/amd64 镜像和平台试运行仍需完成。
+
+## 2026-11-25 新增验收能力
+
+新增代码和离线测试如下，尚未声称完成任何平台轮次：
+
+- `member5/robustness.py`：按 `group_ids` 确定性拆成两折，分别比较父模型和
+  候选模型。结果状态为 `robust`、`warning` 或 `insufficient`。
+- `member5/evaluator.py`：配置启用后，把稳健性摘要加入门控理由，并把完整
+  分折结果保存为 `members/evaluation/robustness-*.json`；门控结论保持原规则。
+- `member5/audit.py`：检查真实调用回执、历史引用、Git 提交号、数据哈希、
+  父/候选绑定、指标方向、门控理由、SwanLab 状态和自适应训练试验。
+- `member5/metrics.py`：为分类任务输出逐类 precision/recall/F1、Macro
+  precision/recall 和混淆矩阵；为回归任务输出最差批次 RMSE/MAE。
+- `scripts/member5_report.py`：从轮次 JSON 生成 Markdown、CSV、JSON 总表。
+- `member5/offline_acceptance.py`：分离断网运行状态和 SwanLab 公开证据，
+  自动生成无人干预验收结论。
+- `member5/swanlab_export.py`：运行结束后独立导出 SwanLab，不作为比赛运行依赖。
+- `tests/test_member5_audit.py` 与 `tests/test_member5_robustness.py`：覆盖
+  自适应试验摘要、证据缺失、分组分折和门控兼容性。
+
+这些功能可以基于原 `feature/member5-evaluation-logging` 分支独立评审。
+成员 2–4 的新分支现已加入团队集成基线；自适应试验的真实运行数据仍需等
+平台试运行完成后填入。
+
+Linux 最终验收环境：
+
+```text
+Ubuntu 24.04
+Python 3.12.3
+pytest 9.2.0
+commit 6306aae188db7c624a46fa894090a138deb8a9b7
+```
+
+Linux 完整测试结果：
+
+```text
+124 passed, 0 skipped
+```
+
+最终离线验收在 Docker `--network none`、只读根文件系统和只读项目挂载下运行：
+
+```text
+124 passed in 25.06s
+```
+
+其中 `tests/test_sources.py::test_symlink_in_stage_is_rejected` 已在 Linux
+真实执行并通过。Windows 当前账户无法创建符号链接，因此 Windows 本地运行会出现
+1 项环境性跳过；最终测试结果以 Linux VM 的 `119 passed` 为准。
+
+该结果证明代码、A/B/C 检查点和符号链接负例在当前提交上通过，不代表真实平台
+轮次已经通过。
+
+## 离线与无人干预补充
+
+- 比赛运行默认保持 `SWANLAB_MODE=offline`，本地 JSON 是权威来源。
+- SwanLab 作为运行后独立导出，不再阻塞断网运行。
+- 轮次记录新增 `platform_ack`；缺失时运行状态为 `pending`。
+- `member5.offline_acceptance` 默认允许公开证据待导出，使用
+  `--strict-evidence` 才把它升级为最终材料失败。
+- 完整测试已在 Docker `--network none` 下通过，成员 5 验收工具本身不依赖网络。

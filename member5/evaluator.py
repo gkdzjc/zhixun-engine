@@ -10,8 +10,10 @@ from __future__ import annotations
 import tempfile
 import time
 import uuid
+import json
+import os
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 
 import numpy as np
 
@@ -19,6 +21,8 @@ from zhixun_harness.contracts import ActiveModel, CandidateModel, Evaluation, St
 from zhixun_harness.errors import EvaluationError
 from zhixun_harness.hashing import sha256_bytes
 from zhixun_harness.official import import_baselines
+from .metrics import evaluate_checkpoint_details
+from .robustness import evaluate_robustness, format_robustness_summary
 
 
 METRIC_DIRECTIONS = {
@@ -98,42 +102,10 @@ def compare_metrics(
 
 
 def evaluate_checkpoint(checkpoint_path: str | Path, bundle: StageBundle) -> dict[str, float]:
-    """Evaluate one trusted checkpoint with the organizer's baseline model code."""
+    """Evaluate one trusted checkpoint using the detailed report contract."""
 
-    if bundle.targets is None:
-        raise EvaluationError("labeled validation data is required")
-
-    package = import_baselines()
-    model = package.model.Model.load(Path(checkpoint_path))
-    if model.meta.get("task") != bundle.task_type:
-        raise EvaluationError("checkpoint task does not match validation bundle")
-
-    predictions = model.predict(bundle.features)
-    if bundle.task_type == "classification":
-        if list(bundle.classes) != model.meta.get("classes"):
-            raise EvaluationError("checkpoint class order does not match validation bundle")
-        probabilities = np.asarray(predictions)
-        if probabilities.ndim == 2:
-            labels = probabilities.argmax(axis=1)
-        else:
-            labels = probabilities.reshape(-1).astype(np.int64)
-        from member2.signals import macro_f1
-
-        targets = np.asarray(bundle.targets, dtype=np.int64)
-        return {
-            "macro_f1": float(macro_f1(targets, labels, len(bundle.classes))),
-            "accuracy": float(np.mean(labels == targets)),
-        }
-
-    values = np.asarray(predictions, dtype=float).reshape(-1)
-    targets = np.asarray(bundle.targets, dtype=float).reshape(-1)
-    if values.shape != targets.shape:
-        raise EvaluationError("regression prediction count does not match validation rows")
-    error = values - targets
-    return {
-        "rmse": float(np.sqrt(np.mean(np.square(error)))),
-        "mae": float(np.mean(np.abs(error))),
-    }
+    metrics, _details = evaluate_checkpoint_details(checkpoint_path, bundle)
+    return metrics
 
 
 class EvaluationGate:
@@ -144,10 +116,106 @@ class EvaluationGate:
         checkpoint_evaluator: Callable[[str | Path, StageBundle], dict[str, float]] | None = None,
     ):
         self._checkpoint_evaluator = checkpoint_evaluator or evaluate_checkpoint
+        self._detailed_checkpoint_evaluator = (
+            evaluate_checkpoint_details if checkpoint_evaluator is None else None
+        )
         self.context = None
 
     def bind_round(self, context):
         self.context = context
+
+    def _write_robustness_audit(self, bundle, result):
+        member_dir = getattr(self.context, "member_dir", None)
+        if not callable(member_dir) or result is None:
+            return
+        try:
+            folder = member_dir("evaluation")
+            filename = f"robustness-{bundle.stage_id}.json".replace("/", "-").replace("\\", "-")
+            path = folder / filename
+            temporary = path.with_name(path.name + f".tmp-{uuid.uuid4().hex}")
+            temporary.write_text(
+                json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+                + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, path)
+        except Exception:
+            # Audit evidence must never hide the primary gate decision.
+            pass
+
+    @staticmethod
+    def _validated_metrics(value, label: str) -> dict[str, float]:
+        if not isinstance(value, Mapping):
+            raise EvaluationError(f"{label} metrics must be an object")
+        result = {}
+        for key, item in value.items():
+            if not isinstance(key, str) or not key:
+                raise EvaluationError(f"{label} metric names must be non-empty strings")
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise EvaluationError(f"{label} metric {key!r} must be numeric")
+            number = float(item)
+            if not np.isfinite(number):
+                raise EvaluationError(f"{label} metric {key!r} must be finite")
+            result[key] = number
+        return result
+
+    def _write_metrics_audit(
+        self,
+        bundle,
+        target,
+        *,
+        metric_name: str,
+        baseline_details: dict,
+        candidate_details: dict,
+        gate_decision: str,
+    ):
+        payload = {
+            "schema_version": "member5-detailed-metrics-report.v1",
+            "task_id": bundle.task_id,
+            "dataset_key": bundle.task_id,
+            "stage_id": bundle.stage_id,
+            "validation_stage_id": target.stage_id,
+            "metric_name": metric_name,
+            "gate": gate_decision,
+            "baseline": baseline_details,
+            "candidate": candidate_details,
+        }
+        safe_name = (
+            f"metrics-{bundle.task_id}-{bundle.stage_id}.json"
+            .replace("/", "-")
+            .replace("\\", "-")
+        )
+        roots = []
+        member_dir = getattr(self.context, "member_dir", None)
+        if callable(member_dir):
+            try:
+                roots.append(member_dir("evaluation"))
+            except Exception:
+                pass
+        record_root = Path(
+            os.environ.get("ZHIXUN_RECORD_DIR")
+            or Path(os.environ.get("CONTEST_WORK", "/workspace")) / "records"
+        )
+        roots.append(record_root / "member5-metrics")
+        for root in roots:
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                path = root / safe_name
+                temporary = path.with_name(path.name + f".tmp-{uuid.uuid4().hex}")
+                temporary.write_text(
+                    json.dumps(
+                        payload,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        indent=2,
+                        allow_nan=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(temporary, path)
+            except Exception:
+                continue
 
     def _rejected(
         self,
@@ -212,7 +280,18 @@ class EvaluationGate:
         max_regression = float(gate.get("max_regression", 0.02))
         started = time.process_time()
 
-        baseline_metrics = self._checkpoint_evaluator(self.context.checkpoint_path, target)
+        detailed_settings = gate.get("detailed_metrics")
+        detailed_enabled = isinstance(detailed_settings, dict) and detailed_settings.get("enabled") is True
+        baseline_details = None
+        candidate_details = None
+        if detailed_enabled and self._detailed_checkpoint_evaluator is not None:
+            baseline_metrics, baseline_details = self._detailed_checkpoint_evaluator(
+                self.context.checkpoint_path,
+                target,
+            )
+        else:
+            baseline_metrics = self._checkpoint_evaluator(self.context.checkpoint_path, target)
+        baseline_metrics = self._validated_metrics(baseline_metrics, "baseline")
 
         if candidate.task_id != bundle.task_id or candidate.stage_id != bundle.stage_id:
             return self._rejected(
@@ -254,11 +333,44 @@ class EvaluationGate:
                 elapsed=time.process_time() - started,
             )
 
+        robustness = None
         try:
             with tempfile.TemporaryDirectory(prefix="zhixun-candidate-") as directory:
                 checkpoint = Path(directory) / "checkpoint.npz"
                 checkpoint.write_bytes(payload)
-                candidate_metrics = self._checkpoint_evaluator(checkpoint, target)
+                if detailed_enabled and self._detailed_checkpoint_evaluator is not None:
+                    candidate_metrics, candidate_details = self._detailed_checkpoint_evaluator(
+                        checkpoint,
+                        target,
+                    )
+                else:
+                    candidate_metrics = self._checkpoint_evaluator(checkpoint, target)
+                candidate_metrics = self._validated_metrics(candidate_metrics, "candidate")
+                settings = gate.get("robustness_audit")
+                if isinstance(settings, dict) and settings.get("enabled") is True:
+                    try:
+                        robustness = evaluate_robustness(
+                            checkpoint_evaluator=self._checkpoint_evaluator,
+                            baseline_path=self.context.checkpoint_path,
+                            candidate_path=checkpoint,
+                            bundle=target,
+                            metric_name=metric_name,
+                            direction=direction,
+                            folds=int(settings.get("folds", 2)),
+                            min_delta=min_delta,
+                            max_fold_regression=float(
+                                settings.get("max_fold_regression", max_regression)
+                            ),
+                            baseline_metrics=baseline_metrics,
+                            candidate_metrics=candidate_metrics,
+                        )
+                    except Exception as exc:
+                        robustness = {
+                            "schema_version": "member5-robustness.v1",
+                            "status": "insufficient",
+                            "reason": f"{type(exc).__name__}: {exc}"[:400],
+                            "folds": [],
+                        }
         except Exception as exc:
             return self._rejected(
                 bundle,
@@ -277,6 +389,19 @@ class EvaluationGate:
             min_delta=min_delta,
             max_regression=max_regression,
         )
+        reasons = list(reasons)
+        if robustness is not None:
+            reasons.append(format_robustness_summary(robustness))
+            self._write_robustness_audit(target, robustness)
+        if baseline_details is not None and candidate_details is not None:
+            self._write_metrics_audit(
+                bundle,
+                target,
+                metric_name=metric_name,
+                baseline_details=baseline_details,
+                candidate_details=candidate_details,
+                gate_decision=decision,
+            )
         return Evaluation(
             evaluation_id=f"eval-{uuid.uuid4().hex}",
             task_id=bundle.task_id,
@@ -288,7 +413,7 @@ class EvaluationGate:
             metric_name=metric_name,
             delta=float(delta),
             gate=decision,
-            reasons=reasons,
+            reasons=tuple(reasons),
             cost={
                 "cpu_seconds": max(0.0, float(time.process_time() - started)),
                 "tokens": 0,

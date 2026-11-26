@@ -73,6 +73,7 @@ def test_round_record_is_written_offline_without_network(tmp_path, monkeypatch):
         },
         history_ids=["history-1"],
         model_call_ids=["call-1"],
+        platform_ack={"received": True, "accepted": True, "source": "test"},
         output_root=tmp_path / "records",
     )
 
@@ -83,6 +84,7 @@ def test_round_record_is_written_offline_without_network(tmp_path, monkeypatch):
     assert record["final_action"] == "rollback"
     assert record["metrics"]["baseline"]["macro_f1"] == 0.72
     assert record["resources"]["used"]["tokens"] == 10
+    assert record["platform_ack"]["accepted"] is True
     assert record["swanlab"] == {"mode": "offline", "status": "local_only"}
     assert "candidate" not in path.name
     index = (tmp_path / "records" / "index.jsonl").read_text(encoding="utf-8")
