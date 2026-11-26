@@ -21,6 +21,10 @@
 - `scripts/run_local_harness_e2e.py`：无网络运行 A/B/C 本地全系统试跑。
   第 1 轮可触发真实成员 4 候选，后续轮次验证 `no_update`。记录标记为
   `local-simulated`，SwanLab 导出器会拒绝发布。
+- `member5.evidence_bundle`：把多个证据目录合并为 A/B/C 总表，检查重复记录、
+  来源类型和 Git 提交是否一致。
+- `member5.swanlab_reconcile`：SwanLab 上传完成后，把公开链接回填到本地 JSON
+  并重新计算验收状态。
 
 门控不会修改当前模型。候选失败或未达到门控要求时返回 `rollback`，编排器继续
 选择父产物。
@@ -170,3 +174,29 @@ checkpoint、成员 4 训练和成员 5 门控。记录来源为：
 ```
 
 这类记录用于验证控制面和稳健性，不允许导出到 SwanLab，也不能作为比赛成绩。
+
+## 合并多个证据目录
+
+```bash
+python -m member5.evidence_bundle \
+  --source B-live=artifacts/live-qwen-b10/B/work/records \
+  --source A-C-local=artifacts/local-simulated-ac10 \
+  --output artifacts/evidence-bundle \
+  --expected-commit <最终提交号>
+```
+
+最终平台材料检查时增加 `--require-platform`，此时 `legacy`、
+`local-live-qwen` 和 `local-simulated` 均不能作为平台证据。
+
+## SwanLab 链接回填
+
+上传完成后：
+
+```bash
+python -m member5.swanlab_reconcile \
+  --records artifacts/live-qwen-b10/B/work/records \
+  --manifest artifacts/live-qwen-b10/B/reaudit/swanlab-export.json
+```
+
+该步骤把 URL 写回对应 `record_id` 的本地 JSON，并重新计算
+`evidence_status`。

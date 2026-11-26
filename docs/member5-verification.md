@@ -76,7 +76,7 @@ SwanLab 0.10.5
 Windows 完整测试结果：
 
 ```text
-181 passed, 1 skipped, 1 deselected
+184 passed, 1 skipped, 1 deselected
 ```
 
 跳过项是 Windows 无符号链接权限；排除项是会向测试进程自身发送 SIGTERM 的用例。
@@ -110,3 +110,10 @@ C 第 1 轮：RMSE 52.8685726 -> 51.8300631，promote，稳健性 robust
 ```
 
 本地模拟记录不会被 SwanLab 导出器发布。
+
+新增多证据合并与 SwanLab 回填工具：
+
+- `member5.evidence_bundle`：检查提交号、来源类型、重复记录并生成 A/B/C 总表。
+- `member5.swanlab_reconcile`：将公开 SwanLab URL 回填到本地轮次 JSON。
+- PyTRIO HTTP 错误现在保存响应正文和 `retry-after`。
+- Live Qwen 失败会写 `failure.json`，避免把半成品误认为成功。
