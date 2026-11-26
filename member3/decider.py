@@ -10,7 +10,7 @@ from dataclasses import replace
 from zhixun_harness.contracts import Decision, strict_json_loads
 from zhixun_harness.errors import DecisionError, FatalContractError
 
-PROMPT_VERSION = "member3-decision-v2"
+PROMPT_VERSION = "member3-decision-v3"
 TRAIN_ACTIONS = {"adaptive_update", "finetune", "retrain_full", "retrain_recent"}
 PARAMS = {"epochs", "seed", "learning_rate", "batch_size"}
 ADAPTIVE_PARAMS = {"max_candidates", "max_epochs", "seed"}
@@ -72,7 +72,7 @@ class LLMDecider:
             "drift_type": diagnosis.drift_type,
             "drift_detected": diagnosis.drift_detected,
             "recommendation": diagnosis.recommendation,
-            "diagnosis": notes,
+            "diagnosis": notes,            "update_hint": notes.get("update_hint"),            "model_seed": notes.get("model_seed"),
             "remaining_budget": budget.remaining(),
             "history_excerpt": clip_text(json.dumps(summaries, ensure_ascii=False, default=str), 3500),
             "allowed_actions": sorted(allowed),
@@ -92,12 +92,12 @@ class LLMDecider:
             "恰好包含 action、params、rationale；禁止代码、工具调用或其他字段。"
             "只能选择 allowed_actions 中的动作。no_update 的 params 必须为空。"
             "adaptive_update表示由训练器在预算内比较少量候选并逐epoch选择最佳checkpoint，"
-            "其params必须恰好包含max_candidates、max_epochs和seed；有明确性能退化时优先考虑它。"
+            "其params必须恰好包含max_candidates、max_epochs和seed；seed 使用 notes.model_seed（缺失时用 42）；有明确性能退化时优先考虑它。"
             "普通训练动作必须提供epochs和seed，可选learning_rate、batch_size；"
             "retrain_recent还必须提供window_ratio。"
             "F1 越高越好，RMSE 越低越好。不要只根据漂移分数或 PSI 高就训练。"
-            "训练集参考成绩偏乐观；缺失信息不代表严重漂移。建议和 epochs_hint 仅供参考。"
-            "考虑历史收益、失败尝试与预算，无退化时应解释轻量更新是否值得。"
+            "训练集参考成绩偏乐观；缺失信息不代表严重漂移。notes.update_hint 是本轮 adaptive_update 搜索规模的首选默认提示：明显退化时优先采用成员4任务对应的默认规模；没有下降且预算充足时，若提示为 1 个候选、1 个 epoch，通常做这次轻量更新；提示为 no_update、为空或无效时，不要编造搜索规模。epochs_hint 是普通训练轮数提示，不等于 adaptive_update 的 max_epochs。"
+            "优先沿用 update_hint 的搜索规模，并结合近期历史、失败尝试与剩余预算作判断；有充分证据说明轻量更新无益时才拒绝。"
             "retrain_full 也必须从当前父检查点续训，不是重新初始化。"
             "用简短中文说明证据、选择原因及成本权衡。不要声称已经训练或得到真实收益。"
         )
