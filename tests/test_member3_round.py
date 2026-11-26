@@ -79,7 +79,7 @@ def test_official_prediction_for_all_three_tasks(key, folder, monkeypatch):
     root = Path(folder)
     row = json.loads((root / "public/validation.jsonl").read_text(encoding="utf-8").splitlines()[0])
     task = "classification" if key == "A" else "regression"
-    monkeypatch.delenv("CONTEST_ARTIFACT_PATH", raising=False)
+    monkeypatch.setenv("CONTEST_ARTIFACT_PATH", str((root / "checkpoint.npz").resolve()))
     output = OfficialPredictor().predict(SimpleNamespace(task=task, inputs=row["inputs"]), root)
     if task == "classification":
         assert len(output) == 6

@@ -20,7 +20,7 @@ from .config import HarnessConfig, load_config
 from .components import build_pipeline, build_evaluator, build_predictor
 from .round_state import RoundState, RoundContext, track_rows
 from .contracts import ActiveModel, now_utc
-from .errors import StageDataError, DecisionError
+from .errors import ConfigError, StageDataError, DecisionError
 from .fakes import RoundModelGateway
 from .sources import WorkspaceV2Source
 from member5.record import write_round_record
@@ -226,5 +226,10 @@ def train(rnd):
 
 
 def predict(sample, model_dir):
-    config = load_config(os.environ.get("CONTEST_CONFIG"))
+    config_path = os.environ.get("CONTEST_CONFIG", "").strip()
+    if not config_path:
+        raise ConfigError("CONTEST_CONFIG is required for prediction")
+    config = load_config(config_path)
+    if config.predictor == "fakes":
+        raise ConfigError("official prediction must not use the fake predictor")
     return build_predictor(config).predict(sample, model_dir)

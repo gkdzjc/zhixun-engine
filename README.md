@@ -24,7 +24,7 @@
 | 成员 3：模型决策 | 代码已完成 | 解析并严格校验 Qwen 动作与参数；平台真实调用尚待试运行 |
 | 成员 4：工业模型训练 | 已完成 | 从平台父检查点续训，支持微调和近期窗口重训 |
 | 成员 5：评测与门控 | 已完成 | 当前/候选模型对比、上线或保留、轮次审计记录 |
-| 本地验证 | 已通过 | `138 passed` |
+| 本地验证 | 已通过 | `145 passed` |
 | Linux/amd64 镜像 | 本地已构建 | WSL 内构建并通过 describe/predict/离线只读/SIGTERM 验收；平台导入待试运行 |
 | 平台正式评测 | 待进行 | 尚未执行真实 Qwen 调用、10 轮闭环和隐藏集评测 |
 
@@ -320,7 +320,7 @@ python -m pytest -q
 当前基线应为：
 
 ```text
-138 passed
+145 passed
 ```
 
 只运行全系统接口和 A 包真实训练链路：
@@ -907,6 +907,10 @@ rnd.finish(
 检查点文件；检查点路径见环境变量 `CONTEST_ARTIFACT_PATH`。平台还会设置
 `CONTEST_ARTIFACT_MANIFEST`、`CONTEST_PREDICTION_CONTEXT`、
 `CONTEST_DATASET_KEY` 和 `CONTEST_TASK`。
+
+官方预测入口必须同时拿到 `CONTEST_CONFIG` 和 `CONTEST_ARTIFACT_PATH`。
+缺少任一变量、artifact 不在 `/model` 内或不是普通文件时都会明确失败；不会再
+回退寻找 `/model/checkpoint.npz`，也不会退化为假预测器。
 
 预测没有 start 帧，stdin 第一行就是样本：
 

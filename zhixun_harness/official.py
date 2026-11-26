@@ -46,11 +46,15 @@ class OfficialEvaluator:
 class OfficialPredictor:
     def predict(self, sample, model_dir):
         root = Path(model_dir).resolve()
-        value = os.environ.get("CONTEST_ARTIFACT_PATH", "checkpoint.npz")
+        value = os.environ.get("CONTEST_ARTIFACT_PATH", "").strip()
+        if not value:
+            raise EvaluationError("CONTEST_ARTIFACT_PATH is required for prediction")
         path = Path(value)
         path = (path if path.is_absolute() else root / path).resolve()
         if not path.is_relative_to(root):
             raise EvaluationError("checkpoint must be inside the selected artifact")
+        if path.is_symlink() or not path.is_file():
+            raise EvaluationError("checkpoint must be a regular file inside the selected artifact")
         package = import_baselines()
         model = package.model.Model.load(path)
         if model.meta["task"] != sample.task:
