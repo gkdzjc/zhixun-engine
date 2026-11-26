@@ -1,6 +1,7 @@
 """One bounded model call per round; never execute model-generated code."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import uuid
@@ -23,12 +24,15 @@ def parse_notes(diagnosis):
     try:
         result = strict_json_loads(diagnosis.notes or "{}")
         return result if isinstance(result, dict) else {}
-    except (FatalContractError, TypeError):
+    except (FatalContractError, TypeError, ValueError, RecursionError):
         return {}
 
 
 def finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 class LLMDecider:
@@ -157,6 +161,11 @@ class LLMDecider:
         notes = parse_notes(diagnosis)
         allowed = self._allowed(notes, budget)
         messages = self._messages(diagnosis, history, budget, notes, allowed)
+        audit = {"prompt_version": PROMPT_VERSION,
+                 "prompt_sha256": hashlib.sha256(messages[0]["content"].encode("utf-8")).hexdigest(),
+                 "task_id": diagnosis.task_id, "stage_id": diagnosis.stage_id,
+                 "attempt_id": diagnosis.attempt_id, "diagnosis_id": diagnosis.diagnosis_id,
+                 "messages": messages}
         cap = getattr(gateway, "max_output_tokens", 512)
         if type(cap) is not int or cap <= 0:
             raise DecisionError("invalid model output limit")
@@ -176,34 +185,42 @@ class LLMDecider:
         except Exception as exc:
             # No fabricated receipt, no silent successful round on transport failure.
             budget.record_usage(tokens=reserved)
-            self.last_record = {"prompt_version": PROMPT_VERSION, "status": "call_failed",
+            self.last_record = {**audit, "status": "call_failed",
                                 "error_type": type(exc).__name__, "reserved_tokens": reserved}
             self._save_record()
             raise DecisionError("model call failed; no valid decision receipt") from exc
-        if not isinstance(receipt.call_id, str) or not receipt.call_id:
-            raise DecisionError("model gateway returned no call_id")
         response = receipt.response if isinstance(receipt.response, dict) else {}
         usage = response.get("usage", {})
         actual = usage.get("total_tokens") if isinstance(usage, dict) else None
         measured = type(actual) is int and actual >= 0
         charged = actual if measured else reserved
         budget.record_usage(tokens=charged)
+        audit.update(tokens=charged, token_source="receipt" if measured else "conservative_reservation",
+                     raw_reply=clip_text(receipt.text, 16384))
+        if not isinstance(receipt.call_id, str) or not receipt.call_id.strip():
+            self.last_record = {**audit, "status": "invalid_receipt",
+                                "error": "model gateway returned no call_id"}
+            self._save_record()
+            raise DecisionError("model gateway returned no call_id")
         fallback_reason = None
         try:
             if not isinstance(receipt.text, str) or len(receipt.text.encode("utf-8")) > 16384:
                 raise DecisionError("oversized or non-text model reply")
             data = strict_json_loads(receipt.text)
             decision = self._validate(data, diagnosis, notes, budget, allowed)
-        except (FatalContractError, DecisionError, TypeError, ValueError) as exc:
+        except (FatalContractError, DecisionError, TypeError, ValueError, OverflowError, RecursionError) as exc:
             fallback_reason = str(exc)
             decision = self._fallback(diagnosis, notes, budget, allowed, fallback_reason)
+        override_reason = None
         if "tokens" in budget.exhausted():
+            override_reason = "token_budget_exhausted"
             decision = self._validate({"action": "no_update", "params": {},
                 "rationale": "模型调用已消耗本地 Token 配额，保留父模型。"}, diagnosis, notes, budget, {"no_update"})
-        prefix = f"[{PROMPT_VERSION}; call_id={receipt.call_id}; {'fallback' if fallback_reason else 'model'}] "
+        status = "budget_override" if override_reason else ("fallback" if fallback_reason else "model")
+        prefix = f"[{PROMPT_VERSION}; call_id={receipt.call_id}; {status}] "
         decision = replace(decision, rationale=clip_text(prefix + decision.rationale, 3800),
                            estimated_cost={**decision.estimated_cost, "tokens": charged})
-        self.last_record = {"prompt_version": PROMPT_VERSION, "status": "fallback" if fallback_reason else "model",
+        self.last_record = {**audit, "status": status, "override_reason": override_reason,
                             "call_id": receipt.call_id, "messages": messages,
                             "raw_reply": clip_text(receipt.text, 16384), "fallback_reason": fallback_reason,
                             "tokens": charged, "token_source": "receipt" if measured else "conservative_reservation",
@@ -218,7 +235,7 @@ class LLMDecider:
             return self._validate({"action": proposed.action, "params": proposed.params,
                 "rationale": f"模型回复未通过校验（{reason}）；采用经二次校验的规则建议。"},
                 diagnosis, notes, budget, allowed)
-        except (DecisionError, FatalContractError, ValueError, TypeError, OverflowError):
+        except (DecisionError, FatalContractError, ValueError, TypeError, OverflowError, AttributeError, RecursionError):
             return self._validate({"action": "no_update", "params": {},
                 "rationale": f"模型回复未通过校验（{reason}），且规则建议不可执行；保留父模型。"},
                 diagnosis, notes, budget, {"no_update"})
