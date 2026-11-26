@@ -26,6 +26,7 @@ ACTION_FOR = {
     "no_update": "no_update",
     "investigate": "no_update",       # not enough information: do not spend budget
 }
+DEFAULT_SEED = 42                     # seed of all three official checkpoints (configs/*.json)
 SECONDS_PER_EPOCH_PER_1K_ROWS = 0.01  # rough CPU cost of the official MLP (UCI simulation)
 
 
@@ -40,10 +41,13 @@ def decision_from_diagnosis(diagnosis, *, rows: int | None = None, rationale_pre
     notes = _notes(diagnosis)
     action = ACTION_FOR.get(diagnosis.recommendation, "no_update")
     epochs = int(notes.get("epochs_hint") or (20 if action == "retrain_full" else 10))
+    # member 4 refuses to resume with any seed other than the parent checkpoint's
+    seed = notes.get("model_seed")
+    seed = seed if type(seed) is int and 0 <= seed < 2 ** 32 else DEFAULT_SEED
     if action in ("retrain_full", "finetune"):
-        params = {"epochs": epochs, "seed": 1}
+        params = {"epochs": epochs, "seed": seed}
     elif action == "retrain_recent":
-        params = {"epochs": epochs, "seed": 1, "window_ratio": 0.5}
+        params = {"epochs": epochs, "seed": seed, "window_ratio": 0.5}
     else:
         params = {}
     rows = rows if rows is not None else int((notes.get("rows") or {}).get("total") or 0)
