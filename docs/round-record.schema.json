@@ -101,6 +101,17 @@
         "source": {"type": ["string", "null"]}
       }
     },
+    "provenance": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["contest", "local-simulated", "local-live-qwen", "legacy"]
+        },
+        "model": {"type": ["string", "null"]},
+        "host": {"type": ["string", "null"]}
+      }
+    },
     "swanlab": {
       "type": "object",
       "required": ["mode", "status"],

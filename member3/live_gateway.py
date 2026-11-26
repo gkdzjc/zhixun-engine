@@ -89,7 +89,21 @@ class PyTRIOQwenGateway:
                 json=payload,
             )
         if response.status_code >= 400:
-            raise DecisionError(f"Qwen HTTP {response.status_code}")
+            body = ""
+            try:
+                body = response.text
+            except Exception:
+                pass
+            body = " ".join(str(body or "").split())[:1000]
+            retry_after = ""
+            try:
+                retry_after = response.headers.get("retry-after", "")
+            except Exception:
+                pass
+            detail = body or "no response body"
+            if retry_after:
+                detail += f"; retry-after={retry_after}"
+            raise DecisionError(f"Qwen HTTP {response.status_code}: {detail}")
         data = response.json()
         try:
             content = data["choices"][0]["message"]["content"]

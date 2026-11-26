@@ -21,6 +21,7 @@
 | `code.git_commit` | 可追溯代码版本 |
 | `swanlab` | 本地或在线记录状态；在线时包含公开链接 |
 | `platform_ack` | 平台 `round_ack` 是否收到、接受及来源 |
+| `provenance.kind` | `contest`、`local-live-qwen`、`local-simulated` 或 `legacy` |
 | `acceptance` | 自动证据检查结果、警告和错误列表 |
 
 `platform_ack` 示例：
@@ -33,6 +34,20 @@
   "source": "rnd.finish"
 }
 ```
+
+本地模拟运行必须标记：
+
+```json
+{"kind": "local-simulated"}
+```
+
+本地真实 Qwen 运行标记：
+
+```json
+{"kind": "local-live-qwen"}
+```
+
+两种记录都不会被视为官方平台证据。
 
 详细分类/回归指标不塞进门控合同，而是写入：
 

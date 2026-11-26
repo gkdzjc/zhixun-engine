@@ -18,6 +18,9 @@
   无需人工输入即可给出 `pass / fail`。
 - `member5.swanlab_export`：比赛运行结束后，在联网机器上把本地 JSON 单独
   导出为公开实验，不进入比赛运行流程。
+- `scripts/run_local_harness_e2e.py`：无网络运行 A/B/C 本地全系统试跑。
+  第 1 轮可触发真实成员 4 候选，后续轮次验证 `no_update`。记录标记为
+  `local-simulated`，SwanLab 导出器会拒绝发布。
 
 门控不会修改当前模型。候选失败或未达到门控要求时返回 `rollback`，编排器继续
 选择父产物。
@@ -149,3 +152,21 @@ SOURCE_VERSION
 ```
 
 缺少该字段时运行状态为 `pending`，不能声称真实平台轮次已经验收完成。
+
+## 本地全系统试跑
+
+```bash
+python scripts/run_local_harness_e2e.py \
+  --datasets A C \
+  --rounds 10 \
+  --output artifacts/local-simulated-ac10
+```
+
+本地运行器使用脚本化模型回复，但会真实执行成员 2–5 的流水线、官方
+checkpoint、成员 4 训练和成员 5 门控。记录来源为：
+
+```json
+{"kind": "local-simulated"}
+```
+
+这类记录用于验证控制面和稳健性，不允许导出到 SwanLab，也不能作为比赛成绩。

@@ -157,6 +157,23 @@ def audit_record(record: Mapping) -> list[Finding]:
     if not record.get("record_id") or not record.get("run_id"):
         add("error", "IDENTITY_MISSING", "record_id and run_id are required")
 
+    provenance = _mapping(record.get("provenance"))
+    provenance_kind = str(provenance.get("kind") or "legacy")
+    if provenance_kind == "local-simulated":
+        add(
+            "pending",
+            "LOCAL_SIMULATION",
+            "local simulated decisions cannot be published as contest evidence",
+            scope="evidence",
+        )
+    elif provenance_kind == "local-live-qwen":
+        add(
+            "pending",
+            "NON_PLATFORM_LIVE_QWEN",
+            "real local Qwen evidence is not an official platform round",
+            scope="evidence",
+        )
+
     call_ids = _list(record.get("model_call_ids"))
     if not call_ids or any(not isinstance(item, str) or not item.strip() for item in call_ids):
         add("error", "MODEL_CALL_MISSING", "a real non-empty model call_id is required")
@@ -301,6 +318,7 @@ def audit_record(record: Mapping) -> list[Finding]:
             )
 
     swanlab = _mapping(record.get("swanlab"))
+    provenance = _mapping(record.get("provenance"))
     if swanlab.get("mode") != "online":
         add(
             "pending",
@@ -392,6 +410,7 @@ def summarize_record(record: Mapping) -> dict:
         "model_call_ids": _list(record.get("model_call_ids")),
         "history_ids": _list(record.get("history_ids")),
         "platform_ack": _mapping(record.get("platform_ack")) or None,
+        "provenance": _mapping(record.get("provenance")) or {"kind": "legacy"},
         "selected_artifact_id": record.get("selected_artifact_id"),
         "model_call_count": len(_list(record.get("model_call_ids"))),
         "history_count": len(_list(record.get("history_ids"))),
@@ -591,6 +610,7 @@ def render_markdown(rows: list[dict], metric_reports: list[dict] | None = None) 
         "tokens",
         "label_quota",
         "selected_artifact_id",
+        "provenance",
         "runtime_status",
         "evidence_status",
         "acceptance_status",
@@ -696,6 +716,7 @@ def write_acceptance_report(
         "history_ids",
         "platform_ack",
         "selected_artifact_id",
+        "provenance",
         "model_call_count",
         "history_count",
         "selected_plan",

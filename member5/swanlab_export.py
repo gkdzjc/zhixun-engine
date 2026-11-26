@@ -62,6 +62,18 @@ def export_round_records(
     for record in records:
         record_id = str(record.get("record_id"))
         name = _experiment_name(record)
+        provenance = record.get("provenance") or {}
+        if isinstance(provenance, dict) and provenance.get("kind") == "local-simulated":
+            exports.append(
+                {
+                    "record_id": record_id,
+                    "experiment_name": name,
+                    "status": "skipped_local_simulation",
+                    "url": None,
+                    "reason": "local simulated decisions are not publishable evidence",
+                }
+            )
+            continue
         if dry_run:
             exports.append(
                 {
@@ -155,6 +167,7 @@ def export_round_records(
         "record_count": len(records),
         "submitted_count": sum(item["status"] == "submitted" for item in exports),
         "failed_count": sum(item["status"] == "failed" for item in exports),
+        "skipped_count": sum(item["status"].startswith("skipped") for item in exports),
         "exports": exports,
     }
     path = destination / "swanlab-export.json"
