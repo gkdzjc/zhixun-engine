@@ -10,7 +10,7 @@ from dataclasses import replace
 from zhixun_harness.contracts import Decision, strict_json_loads
 from zhixun_harness.errors import DecisionError, FatalContractError
 
-PROMPT_VERSION = "member3-decision-v2"
+PROMPT_VERSION = "member3-decision-v3"
 TRAIN_ACTIONS = {"adaptive_update", "finetune", "retrain_full", "retrain_recent"}
 PARAMS = {"epochs", "seed", "learning_rate", "batch_size"}
 ADAPTIVE_PARAMS = {"max_candidates", "max_epochs", "seed"}
@@ -43,17 +43,58 @@ class LLMDecider:
     def bind_round(self, context):
         self.context = context
 
+    def _rollback_targets(self) -> list[dict]:
+        if self.context is None:
+            return []
+        active_id = str(getattr(getattr(self.context, "active", None), "stage_id", ""))
+        targets = []
+        for receipt in list(getattr(self.context, "artifacts", []) or []):
+            if not isinstance(receipt, dict):
+                continue
+            artifact_id = receipt.get("artifact_id")
+            descriptor = receipt.get("artifact")
+            files = receipt.get("files")
+            if (
+                not isinstance(artifact_id, str)
+                or artifact_id == active_id
+                or not isinstance(descriptor, dict)
+                or not isinstance(files, list)
+            ):
+                continue
+            checkpoint_paths = descriptor.get("checkpoint_paths")
+            if not isinstance(checkpoint_paths, list) or not checkpoint_paths:
+                continue
+            checkpoint_set = set(checkpoint_paths)
+            checkpoint_hashes = [
+                item.get("sha256")
+                for item in files
+                if isinstance(item, dict) and item.get("path") in checkpoint_set
+            ]
+            if not checkpoint_hashes or not all(isinstance(item, str) for item in checkpoint_hashes):
+                continue
+            targets.append(
+                {
+                    "artifact_id": artifact_id,
+                    "checkpoint_paths": list(checkpoint_paths),
+                    "checkpoint_sha256": checkpoint_hashes[0],
+                }
+            )
+        return targets
+
     def _allowed(self, notes, budget):
         # A trainer explicitly declares its executable actions. Missing trainer = read-only decisions.
         supported = set(getattr(self.context, "supported_actions", ("no_update",)))
-        allowed = {"no_update"} | (supported & TRAIN_ACTIONS)
-        left = budget.remaining()["cpu_seconds"]
-        if left is not None and left <= 0:
-            return {"no_update"}
+        allowed = {"no_update"}
         if notes.get("severity") not in {"none", "mild", "severe"}:
             return {"no_update"}
         if not finite(notes.get("current")) or not finite(notes.get("reference")):
             return {"no_update"}
+        if notes.get("severity") in {"mild", "severe"} and self._rollback_targets():
+            allowed.add("rollback")
+        left = budget.remaining()["cpu_seconds"]
+        if left is not None and left <= 0:
+            return allowed
+        allowed.update(supported & TRAIN_ACTIONS)
         return allowed
 
     def _messages(self, diagnosis, history, budget, notes, allowed):
@@ -76,6 +117,7 @@ class LLMDecider:
             "remaining_budget": budget.remaining(),
             "history_excerpt": clip_text(json.dumps(summaries, ensure_ascii=False, default=str), 3500),
             "allowed_actions": sorted(allowed),
+            "rollback_targets": self._rollback_targets() if "rollback" in allowed else [],
             "training_policy": getattr(self.context, "training_policy", {}),
             "parameter_limits": {
                 "epochs": [1, 20],
@@ -99,6 +141,8 @@ class LLMDecider:
             "训练集参考成绩偏乐观；缺失信息不代表严重漂移。建议和 epochs_hint 仅供参考。"
             "考虑历史收益、失败尝试与预算，无退化时应解释轻量更新是否值得。"
             "retrain_full 也必须从当前父检查点续训，不是重新初始化。"
+            "只有当历史 artifact 明确存在且当前模型发生明显退化时，才可选择 rollback；"
+            "rollback 的 params 必须恰好包含 target_artifact_id 或 target_checkpoint_sha256 之一。"
             "用简短中文说明证据、选择原因及成本权衡。不要声称已经训练或得到真实收益。"
         )
         return [{"role": "system", "content": system},
@@ -115,6 +159,19 @@ class LLMDecider:
         if action == "no_update":
             if params:
                 raise DecisionError("no_update must have empty params")
+        elif action == "rollback":
+            if set(params) not in ({"target_artifact_id"}, {"target_checkpoint_sha256"}):
+                raise DecisionError("rollback requires exactly one validated target")
+            targets = self._rollback_targets()
+            if "target_artifact_id" in params:
+                if params["target_artifact_id"] not in {
+                    item["artifact_id"] for item in targets
+                }:
+                    raise DecisionError("rollback target artifact is unavailable")
+            elif params["target_checkpoint_sha256"] not in {
+                item["checkpoint_sha256"] for item in targets
+            }:
+                raise DecisionError("rollback checkpoint digest is unavailable")
         elif action == "adaptive_update":
             if set(params) != ADAPTIVE_PARAMS:
                 raise DecisionError("adaptive_update requires exactly max_candidates, max_epochs and seed")

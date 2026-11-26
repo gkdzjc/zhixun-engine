@@ -79,6 +79,12 @@ class ModelGateway(Protocol):
 MLP宽度时必须显式迁移父权重并在候选配置与审计中记录迁移信息。其余参数由
 `contracts.Decision` 严格校验。
 
+`rollback` 的 `params` 必须包含 `target_artifact_id` 或
+`target_checkpoint_sha256` 其中之一。目标必须出现在本轮 `rnd.artifacts`，
+Runner 使用 `rnd.restore_artifact()` 下载并校验全部文件，再将该历史 artifact
+提交为 `finish(selected_artifact_id=...)`。门控拒绝候选时产生的 rollback 仍表示
+“不上线候选并保留父模型”，与主动恢复历史 artifact 是两种不同路径。
+
 `gate` 只能是 `promote`、`keep`、`rollback`。
 
 ## 五、如何接入

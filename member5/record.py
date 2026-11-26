@@ -170,6 +170,7 @@ def write_round_record(
     model_call_ids: list[str],
     platform_ack: dict | None = None,
     provenance: dict | None = None,
+    rollback: dict | None = None,
     output_root: str | Path | None = None,
 ) -> dict:
     bundle_record = _as_dict(bundle) or {}
@@ -244,6 +245,7 @@ def write_round_record(
         "model_call_ids": list(model_call_ids),
         "platform_ack": _as_dict(platform_ack),
         "provenance": resolve_provenance(provenance),
+        "rollback": _as_dict(rollback),
         "swanlab": {"mode": "offline", "status": "local_only"},
     }
     record["acceptance"] = acceptance_packet(record)

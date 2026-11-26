@@ -37,7 +37,9 @@ def make_decision(*, action="finetune", seed=42, **params) -> Decision:
             "max_epochs": params.get("max_epochs", 5),
             "seed": seed,
         }
-    if action in {"no_update", "rollback"}:
+    if action == "rollback":
+        training_params = {"target_artifact_id": "old-model"}
+    elif action == "no_update":
         training_params = {}
     return Decision(
         decision_id=f"dec-test-{action}",

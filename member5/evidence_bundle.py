@@ -208,6 +208,7 @@ def write_evidence_bundle(
         "metric_name",
         "baseline_metric",
         "candidate_metric",
+        "rollback",
         "git_commit",
         "provenance",
         "runtime_status",

@@ -17,6 +17,11 @@ import threading
 from pathlib import Path
 
 import pytest
+from contest_harness.round import Round
+
+from zhixun_harness.config import load_config
+from zhixun_harness.round_runner import run_round
+from member5.audit import summarize_record
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {
@@ -43,12 +48,13 @@ class WorkspaceHost:
     """In-memory implementation of the SDK 1.0.4 workspace host protocol."""
 
     def __init__(self, start: dict, model_content: str = "ok", call_id: str = "call-1",
-                 usage_tokens: int | None = None, history=None):
+                 usage_tokens: int | None = None, history=None, artifact_payloads=None):
         self.start = start
         self.model_content = model_content
         self.call_id = call_id
         self.usage_tokens = usage_tokens
         self.history = list(history or [])
+        self.artifact_payloads = dict(artifact_payloads or {})
         self.record = None
         self.failure = None
         self.candidate_requests = 0
@@ -131,6 +137,22 @@ class WorkspaceHost:
                 "id": frame["id"],
                 "artifact_id": "model-2",
                 "summary": {"metrics": {}},
+            }
+        if kind == "artifact_read_request":
+            artifact = self.artifact_payloads.get(frame.get("artifact_id"), {})
+            data = artifact.get(frame.get("path"))
+            if data is None:
+                raise RuntimeError("unknown artifact file")
+            offset = frame.get("offset")
+            length = frame.get("length")
+            if type(offset) is not int or type(length) is not int or offset < 0 or length <= 0:
+                raise RuntimeError("invalid artifact read range")
+            chunk = data[offset:offset + length]
+            return {
+                "type": "artifact_read_response",
+                "id": frame["id"],
+                "data_base64": base64.b64encode(chunk).decode("ascii"),
+                "eof": offset + len(chunk) == len(data),
             }
         raise RuntimeError("unexpected frame " + str(kind))
 
@@ -236,6 +258,63 @@ def build_start(round_index: int, dataset_key: str = "A") -> dict:
         },
         "artifacts": [],
     }
+
+
+def artifact_receipt(artifact_id: str, checkpoint: Path) -> tuple[dict, dict[str, bytes]]:
+    payload = checkpoint.read_bytes()
+    digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+    descriptor = {
+        "checkpoint_paths": ["checkpoint.npz"],
+        "code_paths": [],
+        "predict_argv": ["python3", "/app/harness.py", "predict"],
+    }
+    files = [{"path": "checkpoint.npz", "sha256": digest, "size_bytes": len(payload)}]
+    encoded = json.dumps(
+        {"files": files, "artifact": descriptor},
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    receipt = {
+        "artifact_id": artifact_id,
+        "files": files,
+        "artifact": descriptor,
+        "artifact_sha256": "sha256:" + hashlib.sha256(encoded).hexdigest(),
+    }
+    return receipt, {artifact_id: {"checkpoint.npz": payload}}
+
+
+def test_train_round_can_restore_a_historical_artifact(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTEST_WORK", str(tmp_path / "work"))
+    start = build_start(2)
+    receipt, payloads = artifact_receipt("model-1", PACKAGE / "checkpoint.npz")
+    start["artifacts"] = [receipt]
+    answer = json.dumps(
+        {
+            "action": "rollback",
+            "params": {"target_artifact_id": "model-1"},
+            "rationale": "恢复到已验证的历史模型。",
+        },
+        ensure_ascii=False,
+    )
+    host = WorkspaceHost(
+        start,
+        model_content=answer,
+        call_id="rollback-call",
+        artifact_payloads=payloads,
+    )
+    writer = MemoryWriter(host)
+    rnd = Round(start, writer.reader, writer)
+    rnd.parent.root = PACKAGE
+    result = run_round(rnd, config=load_config("configs/harness.full.json"))
+    record = json.loads(Path(result["record"]["path"]).read_text(encoding="utf-8"))
+    assert result["final_action"] == "rollback"
+    assert result["selected_artifact_id"] == "model-1"
+    assert result["rollback"]["checkpoint_sha256"].startswith("sha256:")
+    assert record["rollback"]["artifact_id"] == "model-1"
+    summary = summarize_record(record)
+    assert summary["runtime_status"] in {"pass", "warning"}
+    assert summary["error_count"] == 0
 
 
 @pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")

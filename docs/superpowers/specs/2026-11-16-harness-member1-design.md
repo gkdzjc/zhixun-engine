@@ -261,7 +261,7 @@ targets:    np.ndarray | None          # int64 或 float64
 | `retrain_full` | `epochs`, `learning_rate`, `batch_size`, `seed` |
 | `retrain_recent` | 上一行 + `window_ratio` (0,1] |
 | `finetune` | `epochs`, `learning_rate`, `batch_size`, `seed` |
-| `rollback` | `target_checkpoint_sha256`（可选；缺省回退到 `previous`） |
+| `rollback` | `target_artifact_id` 或 `target_checkpoint_sha256` 之一，必须对应当前 `rnd.artifacts` |
 
 非法参数、未知动作、预算为负：拒绝并记 `FAILED_RECOVERABLE`。
 

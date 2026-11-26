@@ -86,7 +86,9 @@ def train_candidate(self, bundle, decision, active, budget):
 全量/近期重训均指从当前父模型续训；禁止重新初始化冒充续训。
 模型选择范围：epochs 1–20、学习率 1e-6–0.1、batch_size 1–4096、seed uint32，近期窗口比例 (0,1]。
 如成员四支持范围更小，需同步收紧 decider.py 的提示词与校验，并添加对应测试。
-正式回滚尚无恢复实现，所以模型不可选择 rollback；runner 也拒绝将其伪装成完成。
+`rollback` 只能选择本轮 `rnd.artifacts` 中明确提供的历史 artifact；
+`params` 使用 `target_artifact_id` 或 `target_checkpoint_sha256`。Runner 通过
+SDK `restore_artifact` 下载并校验文件，再把目标 artifact 作为本轮选择提交。
 当前候选提交只写 checkpoint.npz；如果训练依赖额外代码/资产，须与成员一扩展候选交付协议。
 
 ## 预算与记录

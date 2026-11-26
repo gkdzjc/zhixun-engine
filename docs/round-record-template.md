@@ -22,7 +22,19 @@
 | `swanlab` | 本地或在线记录状态；在线时包含公开链接 |
 | `platform_ack` | 平台 `round_ack` 是否收到、接受及来源 |
 | `provenance.kind` | `contest`、`local-live-qwen`、`local-simulated` 或 `legacy` |
+| `rollback` | 主动恢复历史 artifact 时的目标、恢复哈希和来源信息 |
 | `acceptance` | 自动证据检查结果、警告和错误列表 |
+
+主动恢复历史的轮次会在 `rollback` 中记录：
+
+```json
+{
+  "artifact_id": "model-old",
+  "checkpoint_path": "checkpoint.npz",
+  "checkpoint_sha256": "sha256:<restored digest>",
+  "previous_checkpoint_sha256": "sha256:<previous digest>"
+}
+```
 
 `platform_ack` 示例：
 
