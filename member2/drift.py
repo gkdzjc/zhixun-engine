@@ -200,7 +200,9 @@ class DriftDiagnoser:
         exhausted = budget.exhausted() if hasattr(budget, "exhausted") else []
         cpu_limit = (getattr(budget, "limits", {}) or {}).get("cpu_seconds")
         cpu_share_left = None if not cpu_limit else remaining["cpu_seconds"] / cpu_limit
-        recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left)
+        no_new_rows = mask is not None and len(mask) == len(x) and not mask.any()
+        recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left,
+                                                      no_new_rows=no_new_rows)
 
         score = max(0.0, primary) / perf_th["perf_severe"] if primary is not None else \
             cov.get("psi_mean", 0.0) / TH["psi_mean"]
@@ -215,7 +217,8 @@ class DriftDiagnoser:
             "signals": {k: (_r(v) if isinstance(v, float) else v) for k, v in cov.items()},
             "top_features": top, "rule": why, "epochs_hint": epochs,
             "model_seed": _model_seed(model),
-            "new_fraction": _r(float(mask.mean())) if split == "old_vs_new_train" else None,
+            "new_fraction": (_r(float(mask.mean())) if split == "old_vs_new_train"
+                             else 0.0 if no_new_rows else None),
             "update_hint": _update_hint(severity, recommendation, ctx),
             "trend": history[-4:], "budget_warnings": exhausted,
             "model": "loaded" if model is not None else model_problem,
@@ -285,9 +288,12 @@ class DriftDiagnoser:
         return None, "none"
 
     @staticmethod
-    def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None):
+    def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None, no_new_rows=False):
         if "cpu_seconds" in exhausted:
             return "no_update", 0, "CPU 预算已用完，保持当前模型"
+        if severity == "none" and no_new_rows:
+            # nothing new to learn: retraining on the same rows only re-rolls validation noise
+            return "no_update", 0, "本轮没有新的训练数据，成绩也没有下降，不训练"
         if severity == "severe":
             return "retrain_full", EPOCHS_HINT["severe"], "成绩明显下降（超过严重阈值），用全部数据续训"
         if severity == "mild":
