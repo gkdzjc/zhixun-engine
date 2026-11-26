@@ -195,7 +195,13 @@ def write_round_record(
             "metric_name": (
                 evaluation_record.get("metric_name")
                 if evaluation_record
-                else diagnosis_record.get("recommendation")
+                else (
+                    "macro_f1"
+                    if bundle_record.get("task_type") == "classification"
+                    else "rmse"
+                    if bundle_record.get("task_type") == "regression"
+                    else None
+                )
             ),
             "baseline": (
                 evaluation_record.get("baseline_metrics", {})

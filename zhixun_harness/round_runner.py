@@ -182,6 +182,17 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         "selected_artifact_id": selected_artifact_id,
     }, state_root=state_root)
 
+    reason = decision.rationale
+    ack = rnd.finish(
+        selected_artifact_id=selected_artifact_id,
+        hypothesis=diagnosis.notes or "fake harness candidate",
+        change_summary=decision.rationale,
+        reason=reason,
+        configuration=dict(decision.params),
+        seed=int(decision.params.get("seed", 1)),
+        history_ids=[item["id"] for item in history_records],
+        model_call_ids=list(rnd.call_ids),
+    )
     record = write_round_record(
         run_id=str(rnd.frame.get("run_id", "unknown-run")),
         dataset_key=str(rnd.dataset_key),
@@ -198,17 +209,12 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         budget=budget.to_dict(),
         history_ids=[item["id"] for item in history_records],
         model_call_ids=list(rnd.call_ids),
-    )
-    reason = decision.rationale
-    rnd.finish(
-        selected_artifact_id=selected_artifact_id,
-        hypothesis=diagnosis.notes or "fake harness candidate",
-        change_summary=decision.rationale,
-        reason=reason,
-        configuration=dict(decision.params),
-        seed=int(decision.params.get("seed", 1)),
-        history_ids=[item["id"] for item in history_records],
-        model_call_ids=list(rnd.call_ids),
+        platform_ack={
+            "received": True,
+            "accepted": ack.get("accepted") is True,
+            "ack_id": ack.get("ack_id"),
+            "source": "rnd.finish",
+        },
     )
     return {
         "final_action": final_action,

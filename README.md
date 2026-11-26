@@ -24,7 +24,7 @@
 | 成员 3：模型决策 | 代码已完成 | 解析并严格校验 Qwen 动作与参数；平台真实调用尚待试运行 |
 | 成员 4：工业模型训练 | 已完成 | 从平台父检查点续训，支持微调和近期窗口重训 |
 | 成员 5：评测与门控 | 已完成 | 当前/候选模型对比、上线或保留、轮次审计记录 |
-| 本地验证 | 已通过 | `177 passed` |
+| 本地验证 | 已通过 | `180 passed` |
 | Linux/amd64 镜像 | 本地已构建 | WSL 内构建并通过 describe/predict/离线只读/SIGTERM 验收；平台导入待试运行 |
 | 平台正式评测 | 待进行 | 尚未执行真实 Qwen 调用、10 轮闭环和隐藏集评测 |
 
@@ -320,7 +320,7 @@ python -m pytest -q
 当前基线应为：
 
 ```text
-177 passed
+180 passed
 ```
 
 只运行全系统接口和 A 包真实训练链路：
@@ -331,6 +331,18 @@ python -m pytest -q tests/test_full_system.py
 
 该测试会组合成员 2–5，使用官方 A 包父检查点训练 1 个 epoch，比较父模型和
 候选模型，并验证候选被门控接纳。Qwen 回复由测试宿主模拟，不消耗额度。
+
+安装可选的真实 Qwen 依赖，并显式运行本地实测：
+
+```bash
+python -m pip install -e ".[live]"
+trio login
+python scripts/run_live_qwen_e2e.py --datasets B --rounds 10 --max-tokens 512
+```
+
+该脚本只有在本地已登录 PyTRIO 时才会调用真实
+`Qwen/Qwen3.8-27B`，不会写入API Key，也不会进入默认pytest。详细证据和限制
+见`docs/live-qwen-local-verification-20261126.md`。
 
 ### 5. 检查官方镜像入口
 
@@ -720,6 +732,9 @@ baseline，基于其中的训练代码和初始检查点进行修改与续训。
 > 提示词版本：`industrial-workspace-flexible-v3`
 > 本地资料：`contest-harness-sdk-1.0.4.tar.gz`（SDK 包，内含
 > `HARNESS_SDK.md` 使用说明）
+
+镜像只安装并携带SDK 1.0.4。设计文档中出现的1.0.2内容仅用于记录升级历史，
+不是运行时依赖；仓库也不会保留1.0.2 Windows下载残留。
 
 SDK 负责读取平台提示、公开数据和父模型，并让平台调用我们的镜像；评分、
 隐藏标签和计量由平台负责。SDK 不包含分数，也不替选手设计训练算法。

@@ -12,7 +12,7 @@ from zhixun_harness.official import OfficialPredictor
 from tests.test_round_protocol import MemoryWriter, PACKAGES, PACKAGE, WorkspaceHost, build_start
 
 
-def round_object(index, state_path=None, decision=None, *, dataset_key="A", start=None):
+def round_object(index, state_path=None, decision=None, *, dataset_key="A", start=None, history=None):
     start = dict(build_start(index, dataset_key=dataset_key) if start is None else start)
     start["max_output_tokens"] = 512
     if state_path:
@@ -23,6 +23,7 @@ def round_object(index, state_path=None, decision=None, *, dataset_key="A", star
         model_content=answer,
         call_id=f"real-sdk-test-{index}",
         usage_tokens=200,
+        history=history,
     )
     writer = MemoryWriter(host)
     rnd = Round(start, writer.reader, writer)
@@ -49,14 +50,30 @@ def test_two_sdk_rounds_persist_diagnosis_budget_and_audit(tmp_path, monkeypatch
     assert "upload_finish_request" in kinds
     assert kinds[-2:] == ["state_request", "round_complete"]
     assert frames[-1]["record"]["model_call_ids"] == ["real-sdk-test-1"]
+    first_record = json.loads(Path(result["record"]["path"]).read_text(encoding="utf-8"))
+    assert first_record["platform_ack"] == {
+        "received": True,
+        "accepted": True,
+        "ack_id": None,
+        "source": "rnd.finish",
+    }
     state_path = next((tmp_path / "work").glob("state-*"))
-    rnd2, output2 = round_object(2, state_path)
+    history_entry = {
+        "id": first_record["record_id"],
+        "round_index": 1,
+        "final_action": first_record["final_action"],
+        "configuration": first_record["decision"]["params"],
+        "reason": first_record["decision"]["rationale"],
+    }
+    rnd2, output2 = round_object(2, state_path, history=[history_entry])
     second = run_round(rnd2, config=config)
     assert "first_seen_round_1" == json.loads(second["diagnosis"].notes)["reference_src"]
     new_state = next(p for p in (tmp_path / "work").glob("state-*") if p != state_path)
     ledger = next(new_state.rglob("budget.json"))
     assert json.loads(ledger.read_text())["tokens"] == 400
     assert json.loads(ledger.read_text())["stages"] == 2
+    second_record = json.loads(Path(second["record"]["path"]).read_text(encoding="utf-8"))
+    assert second_record["history_ids"] == [first_record["record_id"]]
     audit = next(new_state.rglob("audit.jsonl"))
     assert len(audit.read_text(encoding="utf-8").splitlines()) == 2
     # Previous state's bytes are untouched.

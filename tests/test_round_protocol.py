@@ -43,11 +43,12 @@ class WorkspaceHost:
     """In-memory implementation of the SDK 1.0.4 workspace host protocol."""
 
     def __init__(self, start: dict, model_content: str = "ok", call_id: str = "call-1",
-                 usage_tokens: int | None = None):
+                 usage_tokens: int | None = None, history=None):
         self.start = start
         self.model_content = model_content
         self.call_id = call_id
         self.usage_tokens = usage_tokens
+        self.history = list(history or [])
         self.record = None
         self.failure = None
         self.candidate_requests = 0
@@ -66,7 +67,7 @@ class WorkspaceHost:
         self.sequence += 1
 
         if kind == "history_request":
-            return {"type": "history_response", "id": frame["id"], "records": []}
+            return {"type": "history_response", "id": frame["id"], "records": list(self.history)}
         if kind == "model_request":
             response = {"choices": [{"message": {"content": self.model_content}}]}
             if self.usage_tokens is not None:
