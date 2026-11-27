@@ -28,6 +28,7 @@ from tests.test_round_protocol import (
     PACKAGES,
     MemoryWriter,
     WorkspaceHost,
+    artifact_receipt,
     build_start,
 )
 from zhixun_harness.config import load_config
@@ -68,6 +69,9 @@ def run_dataset(dataset_key: str, rounds: int, output: Path, gateway_args: dict)
     parent_id = "parent-1"
     history = []
     summaries = []
+    # Like the platform frame: every artifact of this run can be restored later.
+    receipt, payloads = artifact_receipt(parent_id, parent_dir / "checkpoint.npz")
+    artifacts = [receipt]
 
     original_gateway = runner.RoundModelGateway
     try:
@@ -85,6 +89,7 @@ def run_dataset(dataset_key: str, rounds: int, output: Path, gateway_args: dict)
             }]
             if state_path is not None:
                 start["state_path"] = str(state_path)
+            start["artifacts"] = [item for item in artifacts]
             host = WorkspaceHost(
                 start,
                 model_content=json.dumps(
@@ -92,6 +97,7 @@ def run_dataset(dataset_key: str, rounds: int, output: Path, gateway_args: dict)
                     ensure_ascii=False,
                 ),
                 history=history,
+                artifact_payloads=payloads,
             )
             writer = MemoryWriter(host)
             round_object = Round(start, writer.reader, writer)
@@ -111,6 +117,12 @@ def run_dataset(dataset_key: str, rounds: int, output: Path, gateway_args: dict)
                     raise RuntimeError("promoted round did not upload a candidate")
                 checkpoint.write_bytes(payload)
                 parent_id = result["selected_artifact_id"]
+                new_receipt, new_payload = artifact_receipt(parent_id, checkpoint)
+                artifacts.append(new_receipt)
+                payloads.update(new_payload)
+            elif result["final_action"] == "rollback":
+                parent_id = result["selected_artifact_id"]
+                checkpoint.write_bytes(payloads[parent_id]["checkpoint.npz"])
 
             states = sorted(
                 (dataset_dir / "work").glob("state-*"),

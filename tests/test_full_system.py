@@ -37,7 +37,9 @@ def test_full_config_registers_every_pipeline_interface():
     assert isinstance(pipeline.parts["evaluate_and_commit"], EvaluationGate)
 
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "CONTEST_CONFIG=/app/configs/harness.full.json" in dockerfile
+    # the image defaults to the full pipeline; trial images override HARNESS_CONFIG
+    assert "ARG HARNESS_CONFIG=/app/configs/harness.full.json" in dockerfile
+    assert "CONTEST_CONFIG=$HARNESS_CONFIG" in dockerfile
 
 
 def test_full_a_adaptive_round_trains_evaluates_and_promotes(monkeypatch, tmp_path):

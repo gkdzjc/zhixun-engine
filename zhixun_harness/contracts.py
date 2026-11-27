@@ -39,7 +39,7 @@ RECOMMENDATIONS = (
 )
 ACTIONS = ("no_update", "adaptive_update", "retrain_full", "retrain_recent", "finetune", "rollback")
 GATES = ("promote", "keep", "rollback")
-FINAL_ACTIONS = ("no_update", "promote", "keep", "rollback", "failed")
+FINAL_ACTIONS = ("no_update", "promote", "keep", "reject", "rollback", "failed")
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _MAX_DEPTH = 16
