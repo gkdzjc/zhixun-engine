@@ -286,6 +286,18 @@ def artifact_receipt(artifact_id: str, checkpoint: Path) -> tuple[dict, dict[str
 
 def test_train_round_can_restore_a_historical_artifact(tmp_path, monkeypatch):
     monkeypatch.setenv("CONTEST_WORK", str(tmp_path / "work"))
+    import zhixun_harness.round_runner as runner_module
+    calls = []
+    actual_writer = runner_module.write_round_record
+
+    def tracked_writer(**kwargs):
+        calls.append(dict(kwargs))
+        result = actual_writer(**kwargs)
+        path = Path(result["path"])
+        assert path.is_file()
+        return result
+
+    monkeypatch.setattr(runner_module, "write_round_record", tracked_writer)
     start = build_start(2)
     receipt, payloads = artifact_receipt("model-1", PACKAGE / "checkpoint.npz")
     start["artifacts"] = [receipt]
@@ -315,6 +327,11 @@ def test_train_round_can_restore_a_historical_artifact(tmp_path, monkeypatch):
     summary = summarize_record(record)
     assert summary["runtime_status"] in {"pass", "warning"}
     assert summary["error_count"] == 0
+    assert len(calls) == 2
+    assert calls[0]["platform_ack"] is None
+    assert calls[0]["write_index"] is False
+    assert calls[0]["upload_swanlab"] is False
+    assert calls[1]["platform_ack"]["accepted"] is True
 
 
 @pytest.mark.skipif(not PACKAGE.is_dir(), reason="reference package is not present")

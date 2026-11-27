@@ -270,6 +270,7 @@ def run(policy, task, stream, seed, workdir, th=None, budget_cfg=None):
         diagnoser, trainer, evaluator = DriftDiagnoser(), CandidateTrainer(), EvaluationGate()
         out = []
         for r, (name, bundle, val, hid) in enumerate(prepare(task, stream), 1):
+            budget.begin_stage()
             model = baselines.model.Model.load(active_path)
             sha = file_sha256(active_path)
             active = ActiveModel(task_id=bundle.task_id, checkpoint_uri=active_path.name, checkpoint_sha256=sha,

@@ -13,6 +13,7 @@ DEFAULT_BUDGET = {
     "label_quota": 0,
     "max_stages": 60,
     "max_candidates_per_stage": 2,
+    "max_training_trials_per_stage": 3,
 }
 
 
@@ -24,16 +25,30 @@ class BudgetState:
     label_quota: int = 0
     stages: int = 0
     candidates: int = 0
+    training_trials: int = 0
 
     @classmethod
     def from_config(cls, data: Mapping | None) -> "BudgetState":
         limits = dict(DEFAULT_BUDGET)
         if data:
-            unknown = set(data) - {"cpu_seconds", "tokens", "label_quota", "max_stages", "max_candidates_per_stage"}
+            unknown = set(data) - {
+                "cpu_seconds",
+                "tokens",
+                "label_quota",
+                "max_stages",
+                "max_candidates_per_stage",
+                "max_training_trials_per_stage",
+            }
             if unknown:
                 raise ConfigError("unknown budget field(s): " + ", ".join(sorted(unknown)))
             limits.update(data)
-        for key in ("tokens", "label_quota", "max_stages", "max_candidates_per_stage"):
+        for key in (
+            "tokens",
+            "label_quota",
+            "max_stages",
+            "max_candidates_per_stage",
+            "max_training_trials_per_stage",
+        ):
             value = limits[key]
             if value is not None and (type(value) is not int or value < 0):
                 raise ConfigError(f"budget.{key} must be a non-negative integer or null")
@@ -53,6 +68,7 @@ class BudgetState:
         self.check_stage()
         self.stages += 1
         self.candidates = 0
+        self.training_trials = 0
 
     def check_candidate(self):
         limit = self.limits["max_candidates_per_stage"]
@@ -62,6 +78,12 @@ class BudgetState:
     def begin_candidate(self):
         self.check_candidate()
         self.candidates += 1
+
+    def begin_training_trial(self):
+        limit = self.limits["max_training_trials_per_stage"]
+        if limit is not None and self.training_trials >= limit:
+            self._exceeded("max_training_trials_per_stage", self.training_trials, limit)
+        self.training_trials += 1
 
     def _check(self, name: str, used, limit):
         if limit is not None and used > limit:
@@ -127,6 +149,7 @@ class BudgetState:
                 "label_quota": self.label_quota,
                 "stages": self.stages,
                 "candidates": self.candidates,
+                "training_trials": self.training_trials,
             },
             "remaining": self.remaining(),
         }

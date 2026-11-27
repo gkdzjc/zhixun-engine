@@ -136,6 +136,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         budget.record_usage(cpu_seconds=used.get("cpu_seconds", 0), tokens=used.get("tokens", 0),
                             label_quota=used.get("label_quota", 0))
         budget.stages = used.get("stages", 0)
+        budget.training_trials = used.get("training_trials", 0)
         deltas = track_rows(state, {"train": bundle, "validation": eval_bundle})
         reference = state.read("reference.json", {})
         if reference.get("checkpoint_sha256") != active.checkpoint_sha256:
@@ -191,7 +192,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
             "checkpoint_path": checkpoint_relative,
             "checkpoint_sha256": restored_sha256,
             "previous_checkpoint_sha256": active.checkpoint_sha256,
-            "restore_dir": str(restored_root),
+            "restore_dir": Path(restored_root).name,
             "predict_argv": list(descriptor.get("predict_argv") or []),
         }
         selected_artifact_id = target_id
@@ -257,6 +258,31 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
     }, state_root=state_root)
 
     reason = decision.rationale
+    record_args = {
+        "run_id": str(rnd.frame.get("run_id", "unknown-run")),
+        "dataset_key": str(rnd.dataset_key),
+        "round_index": int(rnd.round_index),
+        "bundle": bundle,
+        "eval_bundle": eval_bundle,
+        "active_before": active,
+        "diagnosis": diagnosis,
+        "decision": decision,
+        "candidate": candidate,
+        "evaluation": evaluation,
+        "final_action": final_action,
+        "selected_artifact_id": selected_artifact_id,
+        "budget": budget.to_dict(),
+        "history_ids": [item["id"] for item in history_records],
+        "model_call_ids": list(rnd.call_ids),
+        "rollback": rollback,
+    }
+    # Persist a local draft before the irreversible platform finish call.
+    write_round_record(
+        **record_args,
+        platform_ack=None,
+        write_index=False,
+        upload_swanlab=False,
+    )
     ack = rnd.finish(
         selected_artifact_id=selected_artifact_id,
         hypothesis=diagnosis.notes or "fake harness candidate",
@@ -267,29 +293,15 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         history_ids=[item["id"] for item in history_records],
         model_call_ids=list(rnd.call_ids),
     )
+    ack_record = {
+        "received": True,
+        "accepted": ack.get("accepted") is True,
+        "ack_id": ack.get("ack_id"),
+        "source": "rnd.finish",
+    }
     record = write_round_record(
-        run_id=str(rnd.frame.get("run_id", "unknown-run")),
-        dataset_key=str(rnd.dataset_key),
-        round_index=int(rnd.round_index),
-        bundle=bundle,
-        eval_bundle=eval_bundle,
-        active_before=active,
-        diagnosis=diagnosis,
-        decision=decision,
-        candidate=candidate,
-        evaluation=evaluation,
-        final_action=final_action,
-        selected_artifact_id=selected_artifact_id,
-        budget=budget.to_dict(),
-        history_ids=[item["id"] for item in history_records],
-        model_call_ids=list(rnd.call_ids),
-        platform_ack={
-            "received": True,
-            "accepted": ack.get("accepted") is True,
-            "ack_id": ack.get("ack_id"),
-            "source": "rnd.finish",
-        },
-        rollback=rollback,
+        **record_args,
+        platform_ack=ack_record,
     )
     return {
         "final_action": final_action,
