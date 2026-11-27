@@ -12,8 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
-from member4.policy import candidate_plans, policy_hints
+from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
+from member4.strategy import should_stop_epoch, stable_round_streak
 from zhixun_harness.contracts import CandidateModel, now_utc
 from zhixun_harness.errors import BudgetExceeded, TrainingError
 from zhixun_harness.hashing import sha256_bytes
@@ -174,7 +175,10 @@ class CandidateTrainer:
             stats = self._load_strategy_stats().get(str(dataset_key), {})
         except Exception:
             stats = {}
-        return policy_hints(dataset_key, replay_available=replay is not None, strategy_stats=stats)
+        hints = policy_hints(dataset_key, replay_available=replay is not None, strategy_stats=stats)
+        hints["stable_rounds"] = stable_round_streak(getattr(self.context, "round_log", []) or [])
+        hints["policy_version"] = "member4-champion-challenger-v1"
+        return hints
 
     def estimate_training_cost(self, action, params):
         """Return a conservative CPU estimate before training starts."""
@@ -484,6 +488,9 @@ class CandidateTrainer:
                     replay_fraction=float(plan.get("replay_fraction", 0.0)),
                 )
                 trial["training_rows"] = int(len(train_x))
+                policy = POLICIES.get(str(bundle.task_id), {})
+                patience = int(policy.get("early_stop_patience", 2))
+                min_epochs = int(policy.get("early_stop_min_epochs", 1))
                 for epoch in range(1, plan["max_epochs"] + 1):
                     if _wall_expired(self.context):
                         break
@@ -506,6 +513,15 @@ class CandidateTrainer:
                         trial["best_epoch"] = epoch
                         trial["best_metrics"] = dict(metrics)
                         trial["best_loss"] = epoch_best_loss
+                    if should_stop_epoch(
+                        epoch,
+                        trial.get("best_epoch"),
+                        patience=patience,
+                        min_epochs=min_epochs,
+                    ):
+                        trial["stopped_early"] = True
+                        break
+                trial["epochs_run"] = len(trial["epochs"])
             except BudgetExceeded:
                 raise
             except Exception as exc:

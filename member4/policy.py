@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from member4.strategy import collapse_plan_prefixes
+
 
 POLICIES = {
     "A": {
@@ -16,6 +18,14 @@ POLICIES = {
         # per-epoch validation selection reached mean F1 0.940 vs 0.926 at 5 epochs;
         # CPU stayed under 4 s per run, far below the 3600 s budget.
         "max_epochs": 20,
+        "early_stop_min_epochs": 2,
+        "early_stop_patience": 4,
+        "probe_interval": 0,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 2,
         "guidance": (
             "比较全量1个epoch与最多20个epoch（逐epoch按验证集选最佳）；"
             "性能没有下降且没有新数据时选择no_update。"
@@ -29,9 +39,18 @@ POLICIES = {
         "max_candidates": 3,
         "max_epochs": 5,
         "window_ratio": 0.3,
+        "early_stop_min_epochs": 1,
+        "early_stop_patience": 2,
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 1,
         "guidance": (
             "优先使用近期数据；可比较普通近期微调与全量短续训。"
-            "无退化时选择no_update，历史同类训练失败时减少搜索。"
+            "无退化时选择no_update；连续稳定后允许一次低成本探测，"
+            "历史同类训练失败时减少搜索。"
         ),
     },
     "C": {
@@ -48,6 +67,17 @@ POLICIES = {
         # little.  Full data comes first; the recent window stays as a cheap alternative.
         "max_epochs": 10,
         "window_ratio": 0.2,
+        "early_stop_min_epochs": 2,
+        "early_stop_patience": 3,
+        # C has a high asymmetric-error risk on the current hidden projection.
+        # Keep the champion stable until a separate C safety experiment enables
+        # periodic probes.
+        "probe_interval": 0,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 2,
         "guidance": (
             "优先全量数据续训最多10个epoch（逐epoch按验证集选最佳），并与最近20%数据1-2个epoch比较；"
             "RMSE没有改善或没有新数据时选择no_update。"
@@ -166,6 +196,7 @@ def candidate_plans(
             },
         ]
 
+    plans = collapse_plan_prefixes(plans)
     core = plans[:min(2, len(plans))]
     optional = plans[min(2, len(plans)):]
     if strategy_stats:
