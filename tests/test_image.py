@@ -43,7 +43,7 @@ def test_image_records_a_real_commit():
 def test_describe_offline_read_only_non_root():
     out = docker("run", "--rm", *LOCKED, IMAGE, "describe", check=True).stdout
     data = json.loads(out)
-    assert data["protocol"] == "contest.harness.workspace.v2" and data["sdk_version"] == "1.0.4"
+    assert data["protocol"] == "contest.harness.workspace.v2" and data["sdk_version"] == "1.0.5"
 
 
 @pytest.mark.parametrize("key", ["A", "B", "C"])

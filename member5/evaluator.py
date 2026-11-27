@@ -456,6 +456,7 @@ class EvaluationGate:
                             "reason": f"{type(exc).__name__}: {exc}"[:400],
                             "groups": [],
                             "worst_group": None,
+                            "worst_absolute_group": None,
                         }
                     self._write_group_audit(target, group_audit)
         except Exception as exc:

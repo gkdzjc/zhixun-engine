@@ -18,13 +18,13 @@
 
 | 部分 | 当前状态 | 说明 |
 | --- | --- | --- |
-| 官方 SDK | 已完成 | `contest_harness 1.0.4`，支持 `chunked-v1` 分块上传 |
+| 官方 SDK | 已完成 | `contest_harness 1.0.5`，支持 `chunked-v1` 分块上传 |
 | 成员 1：控制面 | 已完成 | `describe / train / predict`、数据适配、预算、状态、候选提交 |
 | 成员 2：漂移诊断 | 已完成 | 指标退化、PSI/KS、工况和输入范围变化诊断 |
 | 成员 3：模型决策 | 代码已完成 | 解析并严格校验 Qwen 动作与参数；平台真实调用尚待试运行 |
 | 成员 4：工业模型训练 | 已完成 | 从平台父检查点续训，支持微调和近期窗口重训 |
 | 成员 5：评测与门控 | 已完成 | 当前/候选模型对比、上线或保留、轮次审计记录 |
-| 本地验证 | 已通过 | `253 passed, 9 skipped`（镜像测试 9 项另跑） |
+| 本地验证 | 已通过 | `293 passed, 9 skipped`（镜像测试 9 项另跑） |
 | Linux/amd64 镜像 | 本地已构建 | WSL 内构建并通过 describe/predict/离线只读/SIGTERM 验收；平台导入待试运行 |
 | 平台正式评测 | 待进行 | 尚未执行真实 Qwen 调用、10 轮闭环和隐藏集评测 |
 
@@ -98,10 +98,49 @@ Artifact：model-2
 - `finetune`、`retrain_full` 和 `retrain_recent`；
 - 不同漂移阈值和上线门槛；
 - 固定规则与 Qwen 决策；
-- 不同训练轮数、近期窗口、学习率和批大小。
+- 不同训练轮数、近期窗口、学习率、批大小、类别平衡/低 RUL 加权、SWA、
+  父模型 anchor 和特征增强。
 
 评价策略时不只看 Macro-F1 或 RMSE，还要看 CPU、Token、更新次数、最差批次、
 回滚能力和失败原因。Qwen 权重训练属于后续增强项，不应优先于完整平台实验。
+
+## 开源策略与工具来源
+
+本项目**不引入会替代官方 baseline 的新模型**；只借鉴开源训练策略、验证方法和
+调参工具。官方 `contest.cpu-mlp.v1` 的任务、特征路径和类别始终不变。组委会确认：
+不允许用全套数据从头训练另一套模型替代 baseline，但续训过程中的权重随机初始化，
+以及从父模型迁移保留权重的结构化剪枝是允许的。
+
+| 来源 | 用途 | 边界 |
+| --- | --- | --- |
+| **Optuna** | 学习率、epoch、窗口、batch、权重、SWA/anchor 开关的本地 HPO | 只在本地调参，镜像不依赖 |
+| **scikit-learn** `GroupKFold` / `TimeSeriesSplit` | B/C 按轴承/unit、A 按 batch 的分组/时间验证 | 只用于验证和选型，不把验证集并入梯度训练 |
+| **Avalanche / continual-learning**（EWC/replay/LwF） | 小新数据增量更新的思路；本实现用父模型 anchor（EWC-lite）+ replay | 库是 PyTorch；只借算法，不引入模型 |
+| **torch.optim.swa_utils** 的 SWA 思路 | 逐 epoch 权重平均，输出仍是单个 checkpoint | NumPy 实现，架构不变 |
+| **tsaug / 时间序列增强** | 对训练特征做 jitter/scale 增强 | 只扩训练行，不改输入 schema |
+| **C-MAPSS / XJTU-SY RUL 仓库** | 验证切分、NASA 非对称评分、RUL 误差分析 | 不搬 CNN/LSTM/Transformer 模型 |
+| **NASA PCoE scoring** | C 的 NASA 非对称评分和低 RUL 加权参考 | 只作报告/权重参考 |
+| **官方 contest_harness 1.0.5** | 协议、父检查点、状态和候选上传 | 版本固定 |
+
+开源模型（LSTM/CNN/Transformer、RandomForest/GBDT、集成模型）会改变模型结构
+或 checkpoint 格式，本项目**不直接使用**；只采纳它们的训练/验证策略。
+
+已实现的训练策略（全部从父模型续训）：
+
+- 结构化剪枝：从父模型迁移保留权重、Adam 状态和归一化统计，meta 记录 `migration`；作为候选由验证集决定是否采用；
+- 低学习率/批大小、全量/全局尾部/按组窗口候选；
+- A 的类别平衡加权；B/C 的低 RUL 加权（分组平衡权重可用，但本地对照实验更差，默认不启用）；
+- SWA 权重平均、父模型 anchor（EWC-lite）、replay；
+- 特征 jitter/scale 增强；
+- 平台没有 `meta` 时从 `id` 回退解析 bearing/unit/batch，用于分组验证和最差组审计；
+- 每个候选都记录最差绝对组及其相对父模型的变化（平台 worst 指标口径），并对最差组退化施加选择惩罚（0.5）；回归任务同时按成员5口径计算最差 256 行批次，选择分数加 0.2×最差批次改善；分组指标用 `np.bincount` 向量化，父模型验证预测每轮只算一次；
+- 小新数据节奏：`<0.5%` no_update，`0.5%–5%` 1×1 + replay/anchor，`>5%` 或明显退化完整搜索。
+
+第 1 轮本地对照（平台行、无 `meta`）：B 的剪枝候选（24→8 隐藏单元，最近 50%，
+5 epoch）把平均 RMSE 从 `681.16` 降到 `459.76`，最差批次从 `1064.97` 降到
+`692.93`；C 的剪枝候选（32→24）得到 `52.24 / 153.83`，但平均不如权重-only
+的 `recent-selected`（`51.83 / 157.21`）。按组窗口 + 分组平衡权重在 B/C 都更差，
+因此不进默认组合。
 
 ## 开发环境基线
 
@@ -257,7 +296,7 @@ flowchart LR
 ├── scripts/               # 启动、验证、打包脚本
 ├── tests/                 # 单元测试、协议测试与夹具
 ├── docs/                  # 接口契约、参考实现与规格
-├── contest-harness-sdk-1.0.4.tar.gz  # 官方 SDK 归档
+├── contest-harness-sdk-1.0.5.tar.gz  # 官方 SDK 归档
 ├── data/                  # 官方数据，不提交到 Git
 ├── Dockerfile
 └── pyproject.toml
@@ -311,7 +350,7 @@ where.exe python
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pip install ./contest-harness-sdk-1.0.4.tar.gz
+python -m pip install ./contest-harness-sdk-1.0.5.tar.gz
 ```
 
 本地单元测试不需要先登录 PyTRiO 或 SwanLab，也不会访问隐藏数据。
@@ -325,7 +364,7 @@ python -m pytest -q
 当前基线应为：
 
 ```text
-253 passed, 9 skipped
+293 passed, 9 skipped
 ```
 
 只运行全系统接口和 A 包真实训练链路：
@@ -369,7 +408,7 @@ python app/harness.py describe
 应输出：
 
 ```json
-{"protocol":"contest.harness.workspace.v2","model_access":"host_gateway_rpc","sdk":"contest_harness","sdk_version":"1.0.4","tasks":["classification","regression"]}
+{"protocol":"contest.harness.workspace.v2","model_access":"host_gateway_rpc","sdk":"contest_harness","sdk_version":"1.0.5","tasks":["classification","regression"]}
 ```
 
 `train` 不能直接在空终端启动；平台必须通过 stdin 注入本轮 `start` 帧。
@@ -725,8 +764,8 @@ baseline，基于其中的训练代码和初始检查点进行修改与续训。
 请勿从头训练新模型冒充续训，也不要仅更改模型文件后缀、附带未使用的父检查
 点或补造数据元信息来通过校验。镜像应包含实际运行所需的代码和配置，并提供
 独立预测入口；当前模型产物须符合 `checkpoint.npz` 交付约定。旧版 SDK
-公告写的是 64 MiB；SDK 1.0.4 改为分块上传，单候选/状态最多 64 个文件、
-合计 512 MiB，具体以本轮 `rnd.limits` 为准。
+公告写的是 64 MiB；SDK 1.0.4 起改为分块上传，1.0.5 沿用，单候选/状态最多
+64 个文件、合计 512 MiB，具体以本轮 `rnd.limits` 为准。
 
 修正后请上传新镜像、保存新提交版本并重新发起试运行。请勿反复重跑尚未修复
 的不兼容版本。
@@ -737,13 +776,14 @@ baseline，基于其中的训练代码和初始检查点进行修改与续训。
 
 ## 选手 Harness SDK 接入
 
-> SDK 版本：`contest_harness 1.0.4` · 协议：`contest.harness.workspace.v2` ·
+> SDK 版本：`contest_harness 1.0.5` · 协议：`contest.harness.workspace.v2` ·
 > 提示词版本：`industrial-workspace-flexible-v3`
-> 本地资料：`contest-harness-sdk-1.0.4.tar.gz`（SDK 包，内含
+> 本地资料：`contest-harness-sdk-1.0.5.tar.gz`（SDK 包，内含
 > `HARNESS_SDK.md` 使用说明）
 
-镜像只安装并携带SDK 1.0.4。设计文档中出现的1.0.2内容仅用于记录升级历史，
-不是运行时依赖；仓库也不会保留1.0.2 Windows下载残留。
+镜像只安装并携带SDK 1.0.5。设计文档中的1.0.2/1.0.4内容仅用于记录升级历史，
+不是运行时依赖；仓库也不会保留1.0.2/1.0.4 Windows下载残留。SDK 1.0.5 会在
+stderr 记录状态保存请求/回执和轮次提交/确认；镜像不要混装 1.0.4 或更早版本。
 
 SDK 负责读取平台提示、公开数据和父模型，并让平台调用我们的镜像；评分、
 隐藏标签和计量由平台负责。SDK 不包含分数，也不替选手设计训练算法。
@@ -868,7 +908,7 @@ with rnd.transport() as transport:
 `rnd.history()` 返回本数据集已完成的检查点记录，结束本轮时引用实际读过的
 `id`；记录可以是空的。
 
-候选从 `/workspace` 下的新目录提交，目录里只放普通文件。SDK 1.0.4 使用
+候选从 `/workspace` 下的新目录提交，目录里只放普通文件。SDK 1.0.5 使用
 `chunked-v1` 分块上传：单个候选或状态最多 64 个文件、合计 512 MiB；每轮
 候选累计 1 GiB、状态累计 512 MiB，具体以 `rnd.limits` 为准。至少声明一个
 检查点文件：
@@ -1044,7 +1084,7 @@ python -m zhixun_harness.orchestrator \
 本地验证 `describe` 与 `predict`：
 
 ```bash
-pip install contest-harness-sdk-1.0.4.tar.gz
+pip install contest-harness-sdk-1.0.5.tar.gz
 PYTHONPATH=. python app/harness.py describe
 printf '%s\n' '{"task":"classification","inputs":{"x":1}}' \
   | PYTHONPATH=. python app/harness.py predict
@@ -1093,9 +1133,10 @@ docker run --rm zhixun-harness:0.1.0 describe
 - 本地测试使用模拟宿主返回 Qwen 决策；真实平台模型调用和回执尚未验收。
 - 隐藏集、正式评分细节和 10 轮稳定性仍以测评平台为准。
 - 镜像须用 `docker save` 导出为单个未压缩 Linux/amd64 tar。模型产物须符合
-  `checkpoint.npz` 交付约定；SDK 1.0.4 的分块上传上限以 `rnd.limits` 为准。
-- 平台沙箱当前约 2 CPU、4 GiB 内存；成员 4 的成本估算仍需用真实运行数据
-  标定。
+  `checkpoint.npz` 交付约定；SDK 1.0.5 的分块上传上限以 `rnd.limits` 为准。
+- 正式评测沙箱约 2 CPU、4 GiB 内存；完整试运行按 SDK 1.0.5 文档为按需磁盘
+  沙箱（16 核最多 4 Pod / 8 核最多 6 Pod，32 GiB 内存，`/workspace` 22 GiB）。
+  成员 4 的成本估算需分别用真实运行数据标定。
 - SwanLab 在线上传需要本地或平台密钥；没有配置时只写本地 JSON，不应把本地
   记录冒充为已上传的在线实验。
 
