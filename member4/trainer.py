@@ -62,14 +62,33 @@ def _better(value: float, current: float | None, direction: str) -> bool:
     return value > current if direction == "maximize" else value < current
 
 
-def recent_window_indices(group_ids, count: int, ratio: float) -> np.ndarray:
+def _tail_indices(count: int, ratio: float, new_mask=None) -> np.ndarray:
+    """Global recent window when per-group windows are impossible.
+
+    Rows that arrived this round (``new_mask``) are the most recent evidence
+    we have, wherever they sit in the projection, so they come first; older
+    rows from the tail fill the window up to ``ratio`` of the data.
+    """
+    size = max(1, int(round(count * ratio)))
+    mask = None if new_mask is None else np.asarray(new_mask, dtype=bool).reshape(-1)
+    if mask is None or len(mask) != count or not mask.any() or mask.all():
+        start = int(count * (1.0 - ratio))
+        return np.arange(start, count, dtype=np.int64)
+    new = np.flatnonzero(mask)
+    if len(new) >= size:
+        return new[-size:].astype(np.int64)
+    old = np.flatnonzero(~mask)[-(size - len(new)):]
+    return np.sort(np.concatenate([old, new])).astype(np.int64)
+
+
+def recent_window_indices(group_ids, count: int, ratio: float, new_mask=None) -> np.ndarray:
     """Indices of the most recent ``ratio`` of every group, in row order.
 
     B/C public projections are ordered by bearing/unit.  A global tail slice
     keeps only the last few bearings instead of the latest cycles of every
     bearing, so windows are taken per group.  When groups are unavailable or
-    singleton (one group per row), the historical global-tail behaviour is
-    preserved.
+    singleton (one group per row), rows that are new this round come first and
+    the global tail fills the rest (see ``_tail_indices``).
     """
 
     ratio = float(ratio)
@@ -79,12 +98,10 @@ def recent_window_indices(group_ids, count: int, ratio: float) -> np.ndarray:
         return np.zeros(0, dtype=np.int64)
     groups = list(group_ids or ())
     if len(groups) != count:
-        start = int(count * (1.0 - ratio))
-        return np.arange(start, count, dtype=np.int64)
+        return _tail_indices(count, ratio, new_mask)
     unique = set(groups)
     if len(unique) <= 1 or len(unique) == count:
-        start = int(count * (1.0 - ratio))
-        return np.arange(start, count, dtype=np.int64)
+        return _tail_indices(count, ratio, new_mask)
     buckets: dict[str, list[int]] = {}
     for index, group in enumerate(groups):
         buckets.setdefault(str(group), []).append(index)
@@ -365,7 +382,9 @@ class CandidateTrainer:
     def _training_data(self, bundle, *, window_ratio=None, replay=None, replay_fraction=0.0):
         train_x, train_y = bundle.features, bundle.targets
         if window_ratio is not None:
-            indices = recent_window_indices(bundle.group_ids, len(train_x), window_ratio)
+            delta = getattr(self.context, "new_rows", None)
+            new_mask = getattr(delta, "new_mask", None)
+            indices = recent_window_indices(bundle.group_ids, len(train_x), window_ratio, new_mask=new_mask)
             train_x = train_x[indices]
             train_y = train_y[indices]
         if replay is not None and replay_fraction > 0:

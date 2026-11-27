@@ -12,10 +12,13 @@ POLICIES = {
         "metric_direction": "maximize",
         "allowed_actions": ("no_update", "adaptive_update"),
         "max_candidates": 2,
-        "max_epochs": 5,
+        # member2.compare (UCI gas drift, 3 seeds x 10 rounds): a 20-epoch cap with
+        # per-epoch validation selection reached mean F1 0.940 vs 0.926 at 5 epochs;
+        # CPU stayed under 4 s per run, far below the 3600 s budget.
+        "max_epochs": 20,
         "guidance": (
-            "比较全量1个epoch与最多5个epoch；优先低成本候选。"
-            "性能没有下降时选择no_update。"
+            "比较全量1个epoch与最多20个epoch（逐epoch按验证集选最佳）；"
+            "性能没有下降且没有新数据时选择no_update。"
         ),
     },
     "B": {
@@ -37,6 +40,9 @@ POLICIES = {
         "metric_direction": "minimize",
         "allowed_actions": ("no_update", "adaptive_update"),
         "max_candidates": 3,
+        # Re-measured on the integrated code (member2.compare, C-MAPSS, 3 seeds x 10
+        # rounds): caps of 2 / 5 / 15 epochs gave RMSE 65.63 / 65.62 / 65.73 with the
+        # full search, so the cheaper cap stays.
         "max_epochs": 2,
         "window_ratio": 0.2,
         "guidance": (
@@ -84,7 +90,7 @@ def candidate_plans(
     if key == "A":
         plans = [
             {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
-            {"name": "full-selected", "action": "retrain_full", "max_epochs": min(5, max_epochs)},
+            {"name": "full-selected", "action": "retrain_full", "max_epochs": min(20, max_epochs)},
         ]
         if replay_available:
             plans.append({
