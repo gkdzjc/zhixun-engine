@@ -20,7 +20,7 @@ def test_extreme_reply_falls_back_once(tmp_path, diagnosis, reply):
     decider, budget = setup_decider(tmp_path, gateway)
     assert decider.decide(diagnosis, [], budget).action == 'retrain_full'
     assert decider.last_record['status'] == 'fallback'
-    assert len(gateway.calls) == 1
+    assert len(gateway.calls) == 2  # one corrective re-ask
 
 
 @pytest.mark.parametrize('call_id', ['', '   ', None])
@@ -52,7 +52,7 @@ def test_prompt_fingerprint_and_diagnosis_are_saved(tmp_path, diagnosis):
     record = decider.last_record
     assert record['prompt_version'] == PROMPT_VERSION
     assert record['prompt_sha256'] == hashlib.sha256(record['messages'][0]['content'].encode('utf-8')).hexdigest()
-    assert record['prompt_sha256'] == '93d01444428e02074351ee10bfb5e16e9b26445af92ee7d590fe4ca066d3af6e'
+    assert record['prompt_sha256'] == '8ff963b5474736feae0910aa22ef6a5b67ebbdf226531324892bd1341a49a551'
     assert record['diagnosis_id'] == diagnosis.diagnosis_id
 
 

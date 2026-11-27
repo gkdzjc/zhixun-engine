@@ -4,16 +4,28 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import uuid
 from dataclasses import replace
 
 from zhixun_harness.contracts import Decision, strict_json_loads
 from zhixun_harness.errors import DecisionError, FatalContractError
+from zhixun_harness.round_state import rollback_targets
 
-PROMPT_VERSION = "member3-decision-v4"
+PROMPT_VERSION = "member3-decision-v5"
 TRAIN_ACTIONS = {"adaptive_update", "finetune", "retrain_full", "retrain_recent"}
 PARAMS = {"epochs", "seed", "learning_rate", "batch_size"}
 ADAPTIVE_PARAMS = {"max_candidates", "max_epochs", "seed"}
+MAX_RETRIES = 1  # one corrective re-ask when the reply is not a valid decision
+
+
+def _fits(budget, tokens) -> bool:
+    remaining = budget.remaining()["tokens"]
+    return remaining is None or tokens <= remaining
+
+
+def _outcome_unknown(gateway) -> bool:
+    return bool(getattr(getattr(gateway, "rnd", None), "_outcome_unknown", False))
 
 
 def clip_text(value, limit=3000):
@@ -26,6 +38,29 @@ def parse_notes(diagnosis):
         return result if isinstance(result, dict) else {}
     except (FatalContractError, TypeError, ValueError, RecursionError):
         return {}
+
+
+_THINK = re.compile(r"<think>.*?</think>", re.S)
+_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S)
+
+
+def extract_json_text(text: str) -> str:
+    """The JSON object in a model reply.
+
+    Qwen3 may prepend a ``<think>`` block (when thinking is not disabled by the
+    host) or wrap the object in a Markdown fence.  Anything else is left for the
+    strict parser to reject.  Only the outermost ``{...}`` is taken; the parser
+    still rejects duplicate keys, extra fields and non-finite numbers.
+    """
+    value = _THINK.sub("", str(text)).strip()
+    fence = _FENCE.match(value)
+    if fence:
+        value = fence.group(1).strip()
+    if not value.startswith("{"):
+        start, end = value.find("{"), value.rfind("}")
+        if 0 <= start < end:
+            value = value[start:end + 1]
+    return value
 
 
 def finite(value):
@@ -44,42 +79,19 @@ class LLMDecider:
         self.context = context
 
     def _rollback_targets(self) -> list[dict]:
+        """Earlier *active* models of this dataset that the frame can restore.
+
+        Restricted to the run's lineage (initial parent, promotions, rollbacks);
+        a candidate the gate rejected is in the frame's artifact list but never
+        a valid target.
+        """
         if self.context is None:
             return []
-        active_id = str(getattr(getattr(self.context, "active", None), "stage_id", ""))
-        targets = []
-        for receipt in list(getattr(self.context, "artifacts", []) or []):
-            if not isinstance(receipt, dict):
-                continue
-            artifact_id = receipt.get("artifact_id")
-            descriptor = receipt.get("artifact")
-            files = receipt.get("files")
-            if (
-                not isinstance(artifact_id, str)
-                or artifact_id == active_id
-                or not isinstance(descriptor, dict)
-                or not isinstance(files, list)
-            ):
-                continue
-            checkpoint_paths = descriptor.get("checkpoint_paths")
-            if not isinstance(checkpoint_paths, list) or not checkpoint_paths:
-                continue
-            checkpoint_set = set(checkpoint_paths)
-            checkpoint_hashes = [
-                item.get("sha256")
-                for item in files
-                if isinstance(item, dict) and item.get("path") in checkpoint_set
-            ]
-            if not checkpoint_hashes or not all(isinstance(item, str) for item in checkpoint_hashes):
-                continue
-            targets.append(
-                {
-                    "artifact_id": artifact_id,
-                    "checkpoint_paths": list(checkpoint_paths),
-                    "checkpoint_sha256": checkpoint_hashes[0],
-                }
-            )
-        return targets
+        active = getattr(self.context, "active", None)
+        if active is None:
+            return []
+        return rollback_targets(getattr(self.context, "artifacts", []) or [], active,
+                                getattr(self.context, "lineage", []) or [])
 
     @staticmethod
     def _valid_update_hint(value) -> dict | None:
@@ -120,7 +132,8 @@ class LLMDecider:
             return {"no_update"}
         if not finite(notes.get("current")) or not finite(notes.get("reference")):
             return {"no_update"}
-        if notes.get("severity") in {"mild", "severe"} and self._rollback_targets():
+        rollback_hint = notes.get("rollback_hint")
+        if (notes.get("severity") in {"mild", "severe"} or isinstance(rollback_hint, dict)) and self._rollback_targets():
             allowed.add("rollback")
         left = budget.remaining()["cpu_seconds"]
         if left is not None and left <= 0:
@@ -130,13 +143,22 @@ class LLMDecider:
 
     def _messages(self, diagnosis, history, budget, notes, allowed):
         # History is data, never another system message. Keep only recent bounded summaries.
+        # The platform history only guarantees ``id``; our own state keeps a compact
+        # log of what each round decided and measured.  Use that first.
         summaries = []
+        for item in list(getattr(self.context, "round_log", []) or [])[-4:]:
+            if isinstance(item, dict):
+                summaries.append({k: item[k] for k in (
+                    "round", "action", "final_action", "drift_type", "severity", "metric",
+                    "parent_metrics", "candidate_metrics", "gate", "delta", "rollback", "error"
+                ) if k in item})
         for item in list(history or [])[-4:]:
             data = item.to_dict() if hasattr(item, "to_dict") else item
-            if isinstance(data, dict):
+            if isinstance(data, dict) and set(data) - {"id"}:
                 summaries.append({k: data[k] for k in (
                     "id", "round_index", "final_action", "configuration", "reason", "summary"
                 ) if k in data})
+        summaries = summaries[-6:]
         update_hint = self._valid_update_hint(notes.get("update_hint"))
         model_seed = self._valid_model_seed(notes.get("model_seed"))
         diagnosis_evidence = dict(notes)
@@ -185,8 +207,11 @@ class LLMDecider:
             "训练集参考成绩偏乐观；缺失信息不代表严重漂移。notes.update_hint 是本轮 adaptive_update 搜索规模的首选默认提示：明显退化时优先采用成员4任务对应的默认规模；没有下降且预算充足时，若提示为 1 个候选、1 个 epoch，通常做这次轻量更新；提示为 no_update、为空或无效时，不要编造搜索规模。epochs_hint 是普通训练轮数提示，不等于 adaptive_update 的 max_epochs。"
             "优先沿用 update_hint 的搜索规模，并结合近期历史、失败尝试与剩余预算作判断；有充分证据说明轻量更新无益时才拒绝。"
             "retrain_full 也必须从当前父检查点续训，不是重新初始化。"
-            "只有当历史 artifact 明确存在且当前模型发生明显退化时，才可选择 rollback；"
+            "rollback_targets 只列出本数据集曾经上线过的模型及其上线时的成绩。成绩下降通常意味着新的漂移，续训一般比退回旧模型更好："
+            "notes.rollback_hint 存在而本轮仍要训练时照常选择训练动作，系统会把回滚目标作为额外候选与训练结果一起在验证集上比较；"
+            "只有 recommendation 为 rollback（本轮不训练）或训练不可行时才直接选择 rollback。回滚前系统都会在当前验证集上复核，只有确实更好才生效。"
             "rollback 的 params 必须恰好包含 target_artifact_id 或 target_checkpoint_sha256 之一。"
+            "history_excerpt 是本系统记录的近期轮次摘要（动作、门控结果、成绩），用来避免重复无效的尝试。"
             "用简短中文说明证据、选择原因及成本权衡。不要声称已经训练或得到真实收益。"
         )
         return [{"role": "system", "content": system},
@@ -273,59 +298,102 @@ class LLMDecider:
         cap = getattr(gateway, "max_output_tokens", 512)
         if type(cap) is not int or cap <= 0:
             raise DecisionError("invalid model output limit")
-        max_tokens = min(512, cap)
-        # Conservative reservation: UTF-8 byte count bounds common tokenizer input size;
-        # include a framing allowance. Platform metering remains authoritative.
-        input_reserve = sum(len(m["content"].encode("utf-8")) for m in messages) + 256
-        remaining = budget.remaining()["tokens"]
-        if remaining is not None:
-            max_tokens = min(max_tokens, int(remaining) - input_reserve)
-        if max_tokens <= 0:
-            raise DecisionError("insufficient token budget for mandatory model call")
-        reserved = input_reserve + max_tokens
-        budget.check_tokens(reserved)
-        try:
-            receipt = gateway.call(messages, max_tokens=max_tokens, temperature=0)
-        except Exception as exc:
-            # No fabricated receipt, no silent successful round on transport failure.
-            budget.record_usage(tokens=reserved)
-            self.last_record = {**audit, "status": "call_failed",
-                                "error_type": type(exc).__name__, "reserved_tokens": reserved}
-            self._save_record()
-            raise DecisionError("model call failed; no valid decision receipt") from exc
-        response = receipt.response if isinstance(receipt.response, dict) else {}
-        usage = response.get("usage", {})
-        actual = usage.get("total_tokens") if isinstance(usage, dict) else None
-        measured = type(actual) is int and actual >= 0
-        charged = actual if measured else reserved
-        budget.record_usage(tokens=charged)
-        audit.update(tokens=charged, token_source="receipt" if measured else "conservative_reservation",
-                     raw_reply=clip_text(receipt.text, 16384))
-        if not isinstance(receipt.call_id, str) or not receipt.call_id.strip():
-            self.last_record = {**audit, "status": "invalid_receipt",
-                                "error": "model gateway returned no call_id"}
-            self._save_record()
-            raise DecisionError("model gateway returned no call_id")
+        attempts = []
+        conversation = list(messages)
+        receipt = None
+        decision = None
         fallback_reason = None
-        try:
-            if not isinstance(receipt.text, str) or len(receipt.text.encode("utf-8")) > 16384:
-                raise DecisionError("oversized or non-text model reply")
-            data = strict_json_loads(receipt.text)
-            decision = self._validate(data, diagnosis, notes, budget, allowed)
-        except (FatalContractError, DecisionError, TypeError, ValueError, OverflowError, RecursionError) as exc:
-            fallback_reason = str(exc)
-            decision = self._fallback(diagnosis, notes, budget, allowed, fallback_reason)
+        charged_total = 0
+        measured_all = True
+        for attempt in range(1 + MAX_RETRIES):
+            max_tokens = min(512, cap)
+            # Conservative reservation: UTF-8 byte count bounds common tokenizer input size;
+            # include a framing allowance. Platform metering remains authoritative.
+            input_reserve = sum(len(m["content"].encode("utf-8")) for m in conversation) + 256
+            remaining = budget.remaining()["tokens"]
+            if remaining is not None:
+                max_tokens = min(max_tokens, int(remaining) - input_reserve)
+            if max_tokens <= 0:
+                if attempt == 0:
+                    raise DecisionError("insufficient token budget for mandatory model call")
+                break
+            reserved = input_reserve + max_tokens
+            if attempt == 0:
+                budget.check_tokens(reserved)
+            elif not _fits(budget, reserved):
+                break
+            try:
+                # Thinking off: the decision is a short JSON object, and a think block
+                # would spend the output budget before the answer starts.
+                receipt = gateway.call(conversation, max_tokens=max_tokens, temperature=0,
+                                       enable_thinking=False)
+            except Exception as exc:
+                # No fabricated receipt, no silent successful round on transport failure.
+                budget.record_usage(tokens=reserved)
+                if attempt > 0:
+                    # the first receipt is real; keep it and use the rule fallback
+                    fallback_reason = f"retry call failed: {type(exc).__name__}"
+                    receipt = attempts[-1]["receipt"]
+                    charged_total += reserved
+                    measured_all = False
+                    if _outcome_unknown(gateway):
+                        raise DecisionError("model retry outcome unknown") from exc
+                    break
+                self.last_record = {**audit, "status": "call_failed",
+                                    "error_type": type(exc).__name__, "reserved_tokens": reserved}
+                self._save_record()
+                raise DecisionError("model call failed; no valid decision receipt") from exc
+            response = receipt.response if isinstance(receipt.response, dict) else {}
+            usage = response.get("usage", {})
+            actual = usage.get("total_tokens") if isinstance(usage, dict) else None
+            measured = type(actual) is int and actual >= 0
+            charged = actual if measured else reserved
+            measured_all = measured_all and measured
+            charged_total += charged
+            budget.record_usage(tokens=charged)
+            audit.update(tokens=charged_total, token_source="receipt" if measured_all else "conservative_reservation",
+                         raw_reply=clip_text(receipt.text, 16384))
+            if not isinstance(receipt.call_id, str) or not receipt.call_id.strip():
+                self.last_record = {**audit, "status": "invalid_receipt",
+                                    "error": "model gateway returned no call_id"}
+                self._save_record()
+                raise DecisionError("model gateway returned no call_id")
+            attempts.append({"receipt": receipt, "call_id": receipt.call_id,
+                             "raw_reply": clip_text(receipt.text, 4000), "tokens": charged})
+            try:
+                if not isinstance(receipt.text, str) or len(receipt.text.encode("utf-8")) > 16384:
+                    raise DecisionError("oversized or non-text model reply")
+                data = strict_json_loads(extract_json_text(receipt.text))
+                decision = self._validate(data, diagnosis, notes, budget, allowed)
+                fallback_reason = None
+                break
+            except (FatalContractError, DecisionError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+                fallback_reason = str(exc)
+                attempts[-1]["error"] = fallback_reason[:500]
+                conversation = list(messages) + [
+                    {"role": "assistant", "content": clip_text(receipt.text, 2000)},
+                    {"role": "user", "content": (
+                        f"上一条回复未通过校验：{clip_text(fallback_reason, 300)}。请只输出一个 JSON 对象，"
+                        "恰好包含 action、params、rationale，且 action 必须在 allowed_actions 中。")},
+                ]
+        if decision is None:
+            decision = self._fallback(diagnosis, notes, budget, allowed, fallback_reason or "no valid reply")
+        charged = charged_total
+        measured = measured_all
         override_reason = None
         if "tokens" in budget.exhausted():
             override_reason = "token_budget_exhausted"
             decision = self._validate({"action": "no_update", "params": {},
                 "rationale": "模型调用已消耗本地 Token 配额，保留父模型。"}, diagnosis, notes, budget, {"no_update"})
-        status = "budget_override" if override_reason else ("fallback" if fallback_reason else "model")
+        status = "budget_override" if override_reason else (
+            "fallback" if fallback_reason else ("model_retry" if len(attempts) > 1 else "model"))
         prefix = f"[{PROMPT_VERSION}; call_id={receipt.call_id}; {status}] "
         decision = replace(decision, rationale=clip_text(prefix + decision.rationale, 3800),
                            estimated_cost={**decision.estimated_cost, "tokens": charged})
         self.last_record = {**audit, "status": status, "override_reason": override_reason,
                             "call_id": receipt.call_id, "messages": messages,
+                            "call_ids": [item["call_id"] for item in attempts],
+                            "attempts": [{k: v for k, v in item.items() if k != "receipt"} for item in attempts],
                             "raw_reply": clip_text(receipt.text, 16384), "fallback_reason": fallback_reason,
                             "tokens": charged, "token_source": "receipt" if measured else "conservative_reservation",
                             "decision": decision.to_dict()}

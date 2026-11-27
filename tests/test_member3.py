@@ -40,14 +40,16 @@ def diagnosis():
                      "retrain_full", (), notes=json.dumps(notes))
 
 
-def setup_decider(tmp_path, gateway=None, actions=("no_update", "adaptive_update", "finetune", "retrain_full", "retrain_recent"), cost=2, artifacts=None):
+def setup_decider(tmp_path, gateway=None, actions=("no_update", "adaptive_update", "finetune", "retrain_full", "retrain_recent"), cost=2, artifacts=None, lineage=None, round_log=None):
     state = RoundState(tmp_path)
     decider = LLMDecider()
     decider.bind_round(SimpleNamespace(gateway=gateway or Gateway(), supported_actions=actions,
                                        estimate_training_cost=lambda action, params: cost,
                                        training_policy={"B": {"max_epochs": 3}}, member_dir=state.member_dir,
-                                       artifacts=list(artifacts or []),
-                                       active=SimpleNamespace(stage_id="parent-1")))
+                                       artifacts=list(artifacts or []), lineage=list(lineage or []),
+                                       round_log=list(round_log or []),
+                                       active=SimpleNamespace(stage_id="parent-1",
+                                                              checkpoint_sha256="sha256:" + "2" * 64)))
     budget = BudgetState.from_config({"tokens": 50000, "cpu_seconds": 100})
     return decider, budget
 
@@ -78,13 +80,65 @@ def test_model_changes_rule_and_keeps_receipt(tmp_path, diagnosis):
     json.dumps({"action": "adaptive_update", "params": {"max_candidates": 0, "max_epochs": 5, "seed": 1}, "rationale": "x"}),
     json.dumps({"action": "adaptive_update", "params": {"max_candidates": 2, "seed": 1}, "rationale": "x"}),
 ])
-def test_invalid_reply_uses_validated_rule_once(tmp_path, diagnosis, reply):
+def test_invalid_reply_is_reasked_once_then_uses_validated_rule(tmp_path, diagnosis, reply):
     gateway = Gateway(reply)
     decider, budget = setup_decider(tmp_path, gateway)
     result = decider.decide(diagnosis, [], budget)
     assert result.action == "retrain_full"
     assert decider.last_record["status"] == "fallback"
+    # one corrective re-ask, never more
+    assert len(gateway.calls) == 2
+    second = gateway.calls[1][0]
+    assert second[-2]["role"] == "assistant" and second[-1]["role"] == "user"
+    assert "未通过校验" in second[-1]["content"]
+    assert all(options.get("enable_thinking") is False for _, options in gateway.calls)
+
+
+class SequenceGateway(Gateway):
+    def __init__(self, replies):
+        super().__init__(replies[0])
+        self.replies = list(replies)
+
+    def call(self, messages, **options):
+        self.reply = self.replies[min(len(self.calls), len(self.replies) - 1)]
+        return super().call(messages, **options)
+
+
+def test_corrective_reask_can_recover_a_model_decision(tmp_path, diagnosis):
+    good = json.dumps({"action": "finetune", "params": {"epochs": 3, "seed": 1}, "rationale": "轻量续训"})
+    gateway = SequenceGateway(["not json", good])
+    decider, budget = setup_decider(tmp_path, gateway)
+    result = decider.decide(diagnosis, [], budget)
+    assert result.action == "finetune"
+    assert decider.last_record["status"] == "model_retry"
+    assert len(decider.last_record["attempts"]) == 2
+
+
+@pytest.mark.parametrize("wrapper", [
+    "<think>先想一想……</think>\n{body}",
+    "```json\n{body}\n```",
+    "决策如下：{body}",
+])
+def test_think_block_and_fence_are_tolerated(tmp_path, diagnosis, wrapper):
+    body = json.dumps({"action": "finetune", "params": {"epochs": 3, "seed": 1}, "rationale": "轻量续训"},
+                      ensure_ascii=False)
+    gateway = Gateway(wrapper.replace("{body}", body))
+    decider, budget = setup_decider(tmp_path, gateway)
+    assert decider.decide(diagnosis, [], budget).action == "finetune"
+    assert decider.last_record["status"] == "model"
     assert len(gateway.calls) == 1
+
+
+def test_round_log_is_the_history_excerpt(tmp_path, diagnosis):
+    log = [{"round": 3, "action": "adaptive_update", "final_action": "keep", "gate": "keep",
+            "parent_metrics": {"macro_f1": 0.8}, "candidate_metrics": {"macro_f1": 0.8}}]
+    gateway = Gateway()
+    decider, budget = setup_decider(tmp_path, gateway, round_log=log)
+    decider.decide(diagnosis, [{"id": "h-1"}], budget)
+    prompt = json.loads(gateway.calls[0][0][1]["content"])
+    assert '"final_action": "keep"' in prompt["history_excerpt"]
+    # a bare platform id carries no information and is not repeated
+    assert "h-1" not in prompt["history_excerpt"]
 
 
 def test_adaptive_update_is_valid_and_uses_trainer_cost(tmp_path, diagnosis):
@@ -113,13 +167,33 @@ def test_rollback_uses_only_a_listed_historical_artifact(tmp_path, diagnosis):
         "params": {"target_artifact_id": "model-old"},
         "rationale": "当前模型明显退化，恢复到已验证历史版本。",
     })
-    decider, budget = setup_decider(tmp_path, Gateway(reply), artifacts=[artifact])
+    lineage = [{"artifact_id": "model-old", "checkpoint_sha256": "sha256:" + "1" * 64, "round": 2,
+                "source": "promote", "metrics": {"macro_f1": 0.9}}]
+    decider, budget = setup_decider(tmp_path, Gateway(reply), artifacts=[artifact], lineage=lineage)
     result = decider.decide(diagnosis, [], budget)
     assert result.action == "rollback"
     assert result.params == {"target_artifact_id": "model-old"}
     prompt = decider.last_record["messages"][1]["content"]
     assert "rollback_targets" in prompt
     assert "model-old" in prompt
+
+
+def test_rollback_to_an_artifact_that_was_never_active_is_refused(tmp_path, diagnosis):
+    # e.g. a candidate the gate rejected: listed by the frame, but not in our lineage
+    artifact = {
+        "artifact_id": "model-rejected",
+        "artifact": {"checkpoint_paths": ["checkpoint.npz"], "code_paths": [], "predict_argv": []},
+        "files": [{"path": "checkpoint.npz", "sha256": "sha256:" + "3" * 64, "size_bytes": 10}],
+    }
+    reply = json.dumps({"action": "rollback", "params": {"target_artifact_id": "model-rejected"},
+                        "rationale": "回滚"})
+    gateway = Gateway(reply)
+    decider, budget = setup_decider(tmp_path, gateway, artifacts=[artifact])
+    result = decider.decide(diagnosis, [], budget)
+    assert result.action != "rollback"
+    prompt = json.loads(gateway.calls[0][0][1]["content"])
+    assert prompt["rollback_targets"] == []
+    assert "rollback" not in prompt["allowed_actions"]
 
 
 @pytest.mark.parametrize("mode", ["no_trainer", "unknown", "bad_notes", "no_cpu", "cost_too_high", "missing_estimate"])
