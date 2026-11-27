@@ -181,4 +181,4 @@ def test_drift_stream_drives_the_live_script_offline(tmp_path):
     assert all(d["model_call_ids"] for d in detail)               # every round made its model call
     assert detail[2]["new_train_rows"] == 0 and detail[2]["action"] == "no_update"
     assert all(np.isfinite(d["hidden_after"]) for d in detail)
-    assert set(report["summary"]["final_actions"]) <= {"promote", "rollback", "no_update"}
+    assert set(report["summary"]["final_actions"]) <= {"promote", "reject", "rollback", "no_update"}

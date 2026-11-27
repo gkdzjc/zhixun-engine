@@ -41,7 +41,7 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 | --- | --- | --- |
 | A | 全量最多20 epoch，逐 epoch 选优 | Macro-F1 |
 | B | 最近30%（按轴承）最多3 epoch；全量1 epoch；可用时加入近期历史回放 | RMSE |
-| C | 全量最多10 epoch；最近20%最多2 epoch；可用时加入近期历史回放 | RMSE |
+| C | 全量最多8 epoch，使用训练集重新拟合输入标准化；可用时加入历史回放 | RMSE |
 
 所有候选都从同一个父检查点继续训练，保持父模型的任务、特征路径、类别和 MLP
 宽度；平台要求基于官方 baseline 和父检查点续训，不允许提交改变结构的新模型。
@@ -62,6 +62,7 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 - 无新训练数据且指标没有退化时，默认不训练；
 - B 连续稳定达到配置间隔且 CPU 预算充足时，允许 `1 candidate x 1 epoch`；
 - C 默认关闭周期探测，避免放大 NASA 非对称误差风险；
+- C 的全量候选只用当前训练集重新拟合输入标准化统计量，最多 8 epoch；
 - 无退化但有新数据时，使用受限 idle search；明显漂移才展开完整搜索；
 - 所有候选仍经过验证集和成员5门控，不会因为“探测”自动上线。
 

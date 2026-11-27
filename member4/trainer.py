@@ -536,6 +536,11 @@ class CandidateTrainer:
                     replay_fraction=float(plan.get("replay_fraction", 0.0)),
                 )
                 trial["training_rows"] = int(len(train_x))
+                if plan.get("input_refit"):
+                    model.mean = np.asarray(train_x, dtype=np.float64).mean(axis=0)
+                    model.scale = np.asarray(train_x, dtype=np.float64).std(axis=0)
+                    model.scale[model.scale < 1e-12] = 1.0
+                    trial["input_refit"] = True
                 policy = POLICIES.get(str(bundle.task_id), {})
                 patience = int(policy.get("early_stop_patience", 2))
                 min_epochs = int(policy.get("early_stop_min_epochs", 1))
@@ -651,6 +656,7 @@ class CandidateTrainer:
                 "learning_rate": float(selected.meta["learning_rate"]),
                 "batch_size": int(selected.meta["batch_size"]),
                 "seed": int(selected.meta["seed"]),
+                "input_refit": bool(selected_plan.get("input_refit", False)),
                 "new_rows_fraction": round(new_fraction, 6),
                 "replay_rows_used": 0 if replay is None else len(replay["features"]),
                 "replay_rows_saved": replay_rows,
