@@ -14,36 +14,11 @@ import numpy as np
 
 from zhixun_harness.contracts import StageBundle
 from zhixun_harness.errors import EvaluationError
+from zhixun_harness.metrics import nasa_asymmetric_score
 from zhixun_harness.official import import_baselines
 
 
 DETAILED_METRICS_SCHEMA = "member5-detailed-metrics.v1"
-
-
-def nasa_asymmetric_score(targets, predictions) -> float:
-    """C-MAPSS asymmetric error score, lower is better.
-
-    Over-estimating remaining life is penalised more strongly than
-    under-estimating it.  The expression is the standard C-MAPSS piecewise
-    exponential score:
-
-    ``exp(delta / 10) - 1`` for ``delta >= 0`` and
-    ``exp(-delta / 13) - 1`` otherwise, where ``delta = prediction - target``.
-    """
-
-    target_values = np.asarray(targets, dtype=float).reshape(-1)
-    predicted_values = np.asarray(predictions, dtype=float).reshape(-1)
-    if predicted_values.shape != target_values.shape:
-        raise ValueError("prediction count does not match targets")
-    if not np.all(np.isfinite(target_values)) or not np.all(np.isfinite(predicted_values)):
-        raise ValueError("NASA score inputs must be finite")
-    delta = predicted_values - target_values
-    exponents = np.where(delta >= 0, delta / 10.0, -delta / 13.0)
-    # Keep numerical overflows finite while preserving the ordering of very
-    # large errors.  The platform's full-precision metric remains authoritative.
-    exponents = np.clip(exponents, -50.0, 50.0)
-    return float(np.mean(np.expm1(exponents)))
-
 
 def _classification_labels(predictions, sample_count: int, class_count: int) -> np.ndarray:
     values = np.asarray(predictions)

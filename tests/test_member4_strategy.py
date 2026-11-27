@@ -9,6 +9,7 @@ from member4.strategy import (
     should_stop_epoch,
     stable_round_streak,
 )
+from member4.trainer import _auxiliary_is_safe, _prefer_candidate, _validation_metrics
 from types import SimpleNamespace
 
 
@@ -85,3 +86,20 @@ def test_qwen_evidence_removes_duplicate_audit_fields():
     assert compact["signals"] == {"psi_mean": 0.4}
     assert "top_features" not in compact
     assert "trend" not in compact
+
+
+def test_c_candidate_selection_prefers_gate_safe_auxiliary_metric():
+    parent = {"rmse": 40.0, "mae": 20.0, "nasa_score": 100.0}
+    safe = {"rmse": 39.0, "mae": 20.2, "nasa_score": 101.0}
+    unsafe = {"rmse": 38.0, "mae": 20.2, "nasa_score": 120.0}
+    assert _auxiliary_is_safe(safe, parent, task_id="C", max_regression=0.02)
+    assert not _auxiliary_is_safe(unsafe, parent, task_id="C", max_regression=0.02)
+    assert _prefer_candidate(39.0, True, 38.0, False, "minimize")
+
+
+def test_c_validation_metrics_include_nasa_score():
+    from tests.test_member4_trainer import load_case
+
+    model, bundle, _, _, _ = load_case("C", "cpu-c-guide-20261110-v1")
+    metrics = _validation_metrics(model, bundle)
+    assert "nasa_score" in metrics
