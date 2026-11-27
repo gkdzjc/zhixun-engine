@@ -99,3 +99,81 @@ def test_compare_runs_the_real_trainer_and_gate(tmp_path):
             assert not any(row["promoted"] for row in out)
         else:
             assert all(row["action"] != "no_update" or row["severity"] == "none" for row in out)
+
+
+def test_quiet_round_without_new_rows_does_not_train(tmp_path):
+    """No new training rows and no drop: nothing to learn, so no light update either."""
+    rng = np.random.default_rng(5)
+    x_old, y_old = _data(600, rng)
+    ckpt = _model(tmp_path, x_old, y_old)
+    empty = np.empty((0, x_old.shape[1]))
+    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=empty, val=_data(300, rng))
+    ctx.supported_actions = ("no_update", "adaptive_update")
+    ctx.training_policy = {"max_candidates": 2, "max_epochs": 5}
+    diag, d = _run(ctx, x_old, y_old)
+    notes = json.loads(diag.notes)
+    assert d.last_report["severity"] == "none"
+    assert diag.recommendation == "no_update"
+    assert notes["new_fraction"] == 0.0
+    assert notes["update_hint"]["action"] == "no_update"
+
+
+# ----------------------------------------------------------------------------- drift_stream
+
+from member2 import drift_stream  # noqa: E402
+
+
+def test_scripted_reply_follows_update_hint():
+    def ask(notes, allowed=("no_update", "adaptive_update")):
+        content = json.dumps({"diagnosis": notes, "allowed_actions": list(allowed)})
+        return drift_stream.scripted_reply([{"role": "system", "content": "x"}, {"role": "user", "content": content}])
+
+    reply = ask({"model_seed": 42, "update_hint": {"action": "adaptive_update", "max_candidates": 3,
+                                                    "max_epochs": 2}})
+    assert reply["action"] == "adaptive_update"
+    assert reply["params"] == {"max_candidates": 3, "max_epochs": 2, "seed": 42}
+    assert ask({"update_hint": {"action": "no_update"}})["action"] == "no_update"
+    # not allowed by the trainer -> stays put, never invents an action
+    assert ask({"update_hint": {"action": "adaptive_update"}}, allowed=("no_update",))["action"] == "no_update"
+    assert drift_stream.scripted_reply([{"role": "user", "content": "not json"}])["action"] == "no_update"
+
+
+@pytest.mark.skipif(not PACKAGE_C.is_dir(), reason="reference package is not present")
+def test_feeder_projection_is_cumulative_with_a_quiet_round(tmp_path):
+    rows = [{"id": f"r{i}", "inputs": {}, "answer": 1.0} for i in range(40)]
+    batches = [("b1", rows[10:20], rows[20:22], rows[22:24]), ("b2", rows[24:34], rows[34:36], rows[36:38])]
+    feeder = drift_stream.DriftFeeder("C", (PACKAGE_C / "checkpoint.npz", rows[:10], batches), tmp_path)
+    assert (feeder.package / "checkpoint.npz").is_file()
+
+    def count(path):
+        return len(Path(path).read_text().splitlines())
+
+    first, second, quiet = (feeder.projection(r) for r in (1, 2, 3))
+    assert (count(first["train_path"]), count(first["validation_path"])) == (20, 2)
+    assert (count(second["train_path"]), count(second["validation_path"])) == (30, 2)
+    assert count(quiet["train_path"]) == 30                        # nothing new in the quiet round
+    assert feeder.batch(3)[0] == "b2-quiet" and feeder.batch(3)[1] == []
+
+
+@pytest.mark.skipif(not PACKAGE_C.is_dir() or not drift_stream.LIVE_SCRIPT.is_file(),
+                    reason="needs the C package and scripts/run_live_qwen_e2e.py")
+def test_drift_stream_drives_the_live_script_offline(tmp_path):
+    """Two tiny C rounds through the unchanged live script, with the scripted model."""
+    try:
+        live = drift_stream._load_live()
+    except ImportError as exc:                                   # optional [live] extras missing
+        pytest.skip(f"live script not importable: {exc}")
+    live.PyTRIOQwenGateway = drift_stream.scripted_gateway_class(live.runner.RoundModelGateway)
+    rows = [json.loads(line) for line in (PACKAGE_C / "public/train.jsonl").read_text().splitlines()[:1100]]
+    batches = [("r1", rows[200:500], rows[500:600], rows[600:700]),
+               ("r2", rows[700:900], rows[900:1000], rows[1000:1100])]
+    feeder = drift_stream.DriftFeeder("C", (PACKAGE_C / "checkpoint.npz", rows[:200], batches), tmp_path / "s")
+    original = dict(live.PACKAGES)
+    report = drift_stream.run_dataset(live, "C", 3, tmp_path / "out", {}, feeder)
+    assert dict(live.PACKAGES) == original                        # patches are undone
+    detail = report["rounds_detail"]
+    assert [d["round"] for d in detail] == [1, 2, 3]
+    assert all(d["model_call_ids"] for d in detail)               # every round made its model call
+    assert detail[2]["new_train_rows"] == 0 and detail[2]["action"] == "no_update"
+    assert all(np.isfinite(d["hidden_after"]) for d in detail)
+    assert set(report["summary"]["final_actions"]) <= {"promote", "rollback", "no_update"}
