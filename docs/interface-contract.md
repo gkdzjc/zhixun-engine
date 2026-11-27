@@ -75,9 +75,9 @@ class ModelGateway(Protocol):
 `action` 只能是 `no_update`、`adaptive_update`、`retrain_full`、
 `retrain_recent`、`finetune`、`rollback`。`adaptive_update` 使用
 `max_candidates`、`max_epochs` 和 `seed`，由成员4在当前任务的少量候选计划中
-逐 epoch 选优。候选可以包含数据窗口、结构化剪枝和历史回放等通用变换；改变
-MLP宽度时必须显式迁移父权重并在候选配置与审计中记录迁移信息。其余参数由
-`contracts.Decision` 严格校验。
+逐 epoch 选优。候选可以包含数据窗口和历史回放等通用变换；候选必须保持父检查
+点的任务、特征路径、类别顺序和 MLP 宽度。平台要求基于官方 baseline 和父检查
+点续训，不允许提交改变结构的新模型。其余参数由 `contracts.Decision` 严格校验。
 
 `rollback` 的 `params` 必须包含 `target_artifact_id` 或
 `target_checkpoint_sha256` 其中之一。目标必须出现在本轮 `rnd.artifacts`，

@@ -22,7 +22,12 @@ from zhixun_harness.errors import EvaluationError
 from zhixun_harness.hashing import sha256_bytes
 from zhixun_harness.official import import_baselines
 from .metrics import evaluate_checkpoint_details
-from .robustness import evaluate_robustness, format_robustness_summary
+from .robustness import (
+    evaluate_group_audit,
+    evaluate_robustness,
+    format_group_summary,
+    format_robustness_summary,
+)
 
 
 METRIC_DIRECTIONS = {
@@ -141,6 +146,24 @@ class EvaluationGate:
             os.replace(temporary, path)
         except Exception:
             # Audit evidence must never hide the primary gate decision.
+            pass
+
+    def _write_group_audit(self, bundle, result):
+        member_dir = getattr(self.context, "member_dir", None)
+        if not callable(member_dir) or result is None:
+            return
+        try:
+            folder = member_dir("evaluation")
+            filename = f"groups-{bundle.stage_id}.json".replace("/", "-").replace("\\", "-")
+            path = folder / filename
+            temporary = path.with_name(path.name + f".tmp-{uuid.uuid4().hex}")
+            temporary.write_text(
+                json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+                + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, path)
+        except Exception:
             pass
 
     @staticmethod
@@ -334,6 +357,7 @@ class EvaluationGate:
             )
 
         robustness = None
+        group_audit = None
         try:
             with tempfile.TemporaryDirectory(prefix="zhixun-candidate-") as directory:
                 checkpoint = Path(directory) / "checkpoint.npz"
@@ -371,6 +395,30 @@ class EvaluationGate:
                             "reason": f"{type(exc).__name__}: {exc}"[:400],
                             "folds": [],
                         }
+                group_settings = gate.get("group_audit")
+                if isinstance(group_settings, dict) and group_settings.get("enabled") is True:
+                    try:
+                        group_audit = evaluate_group_audit(
+                            checkpoint_evaluator=self._checkpoint_evaluator,
+                            baseline_path=self.context.checkpoint_path,
+                            candidate_path=checkpoint,
+                            bundle=target,
+                            metric_name=metric_name,
+                            direction=direction,
+                            max_groups=int(group_settings.get("max_groups", 256)),
+                            max_fold_regression=float(
+                                group_settings.get("max_fold_regression", max_regression)
+                            ),
+                        )
+                    except Exception as exc:
+                        group_audit = {
+                            "schema_version": "member5-group-audit.v1",
+                            "status": "insufficient",
+                            "reason": f"{type(exc).__name__}: {exc}"[:400],
+                            "groups": [],
+                            "worst_group": None,
+                        }
+                    self._write_group_audit(target, group_audit)
         except Exception as exc:
             return self._rejected(
                 bundle,
@@ -393,6 +441,8 @@ class EvaluationGate:
         if robustness is not None:
             reasons.append(format_robustness_summary(robustness))
             self._write_robustness_audit(target, robustness)
+        if group_audit is not None:
+            reasons.append(format_group_summary(group_audit))
         if baseline_details is not None and candidate_details is not None:
             self._write_metrics_audit(
                 bundle,

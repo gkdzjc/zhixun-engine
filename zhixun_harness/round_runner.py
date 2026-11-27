@@ -7,6 +7,8 @@ metering; this module only adapts them to the internal StageBundle contract.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import json
 import os
 import uuid
@@ -18,9 +20,14 @@ from .budget import BudgetState
 from .codec import bind_stage, normalize_stage
 from .config import HarnessConfig, load_config
 from .components import build_pipeline, build_evaluator, build_predictor
-from .round_state import RoundState, RoundContext, track_rows
+from .round_state import (
+    DEFAULT_WALL_RESERVE_SECONDS,
+    RoundState,
+    RoundContext,
+    track_rows,
+)
 from .contracts import ActiveModel, now_utc
-from .errors import ConfigError, StageDataError, DecisionError
+from .errors import BudgetExceeded, ConfigError, StageDataError, DecisionError
 from .fakes import RoundModelGateway
 from .hashing import file_sha256
 from .official import import_baselines
@@ -28,12 +35,54 @@ from .sources import WorkspaceV2Source
 from member5.record import write_round_record
 
 PREDICT_ARGV = ["python3", "/app/harness.py", "predict"]
+MAX_UPLOAD_FILES = 64
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+WALL_RATIONALE = " [wall-clock reserve reached: keep parent]"
 
 
 def _work_dir() -> Path:
     work = Path(os.environ.get("CONTEST_WORK", "/workspace"))
     work.mkdir(parents=True, exist_ok=True)
     return work
+
+
+def check_upload_limits(directory, kind: str, limits: dict | None) -> None:
+    """Fail before the SDK starts an upload that the host would reject.
+
+    The SDK enforces the same limits, but a pre-flight check gives a clear
+    error and avoids a partially streamed candidate/state upload.
+    """
+
+    root = Path(directory)
+    files = []
+    for item in root.rglob("*"):
+        if item.is_symlink():
+            raise StageDataError(f"{kind} upload contains a symlink: {item.name}")
+        if item.is_file():
+            files.append(item)
+    if len(files) > MAX_UPLOAD_FILES:
+        raise StageDataError(
+            f"{kind} upload has {len(files)} files; limit is {MAX_UPLOAD_FILES}"
+        )
+    values = limits or {}
+    byte_key = "artifact_bytes" if kind == "candidate" else "state_bytes"
+    per_round_key = f"{kind}_upload_bytes_per_round"
+    limit = min(
+        int(values.get(byte_key) or MAX_UPLOAD_BYTES),
+        int(values.get(per_round_key) or MAX_UPLOAD_BYTES),
+    )
+    total = sum(item.stat().st_size for item in files)
+    if total > limit:
+        raise StageDataError(f"{kind} upload is {total} bytes; limit is {limit}")
+
+
+def _keep_for_wall(decision):
+    return replace(
+        decision,
+        action="no_update",
+        params={},
+        rationale=(decision.rationale[:4000] + WALL_RATIONALE),
+    )
 
 
 def _digest(value) -> str:
@@ -60,6 +109,7 @@ def _save_state(rnd, payload: dict, state_root=None):
         json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
     )
+    check_upload_limits(state, "state", getattr(rnd, "limits", {}) or {})
     rnd.save_state(state)
 
 
@@ -147,7 +197,9 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
                                history=history_records, artifacts=list(rnd.artifacts),
                                checkpoint_path=checkpoint_path,
                                reference=reference, new_rows=deltas["train"],
-                               new_validation_rows=deltas.get("validation"), gateway=gateway, gate=gate)
+                               new_validation_rows=deltas.get("validation"), gateway=gateway, gate=gate,
+                               wall_seconds=getattr(rnd, "wall_seconds", None),
+                               limits=dict(getattr(rnd, "limits", {}) or {}))
         pipeline.bind_round(context)
         if hasattr(evaluator, "bind_round"):
             evaluator.bind_round(context)
@@ -159,6 +211,12 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         budget.record_usage(cpu_seconds=time.process_time() - cpu_started)
         cpu_started = time.process_time()
     decision = pipeline.decide(diagnosis, history_records, budget)
+    if (
+        context is not None
+        and decision.action not in ("no_update", "rollback")
+        and context.wall_expired()
+    ):
+        decision = _keep_for_wall(decision)
 
     candidate = None
     evaluation = None
@@ -197,34 +255,50 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         selected_artifact_id = target_id
         final_action = "rollback"
     elif decision.action != "no_update":
-        budget.begin_candidate()
-        candidate = pipeline.train_candidate(bundle, decision, active, budget)
-        if candidate is None:
-            raise StageDataError("pipeline returned no candidate")
-        evaluation = pipeline.evaluate_and_commit(
-            bundle, candidate, active, context.gate if context else config.gate, eval_bundle=eval_bundle
-        )
-        if evaluation.gate == "promote":
-            candidate_dir = _work_dir() / f"candidate-{uuid.uuid4().hex[:12]}"
-            candidate_dir.mkdir(parents=True, exist_ok=False)
-            payload = candidate.checkpoint_bytes
-            if payload is None:
-                raise StageDataError("candidate has no checkpoint bytes")
-            (candidate_dir / "checkpoint.npz").write_bytes(payload)
-            submitted = rnd.submit_candidate(
-                candidate_dir,
-                hypothesis=diagnosis.notes or "fake harness candidate",
-                change_summary=decision.rationale,
-                configuration=dict(decision.params),
-                seed=int(decision.params.get("seed", 1)),
-                checkpoint_paths=["checkpoint.npz"],
-                code_paths=[],
-                predict_argv=PREDICT_ARGV,
+        try:
+            budget.begin_candidate()
+            candidate = pipeline.train_candidate(bundle, decision, active, budget)
+            if candidate is None:
+                raise StageDataError("pipeline returned no candidate")
+            evaluation = pipeline.evaluate_and_commit(
+                bundle, candidate, active, context.gate if context else config.gate, eval_bundle=eval_bundle
             )
-            selected_artifact_id = submitted["artifact_id"]
-            final_action = "promote"
+        except BudgetExceeded as exc:
+            if exc.detail.get("name") != "wall_seconds":
+                raise
+            # The model call already happened.  Keep the parent and finish the
+            # round instead of being killed mid-training with no ack.
+            decision = _keep_for_wall(decision)
+            candidate = None
+            evaluation = None
+            final_action = "no_update"
         else:
-            final_action = "rollback" if evaluation.gate == "rollback" else "keep"
+            if evaluation.gate == "promote":
+                candidate_dir = _work_dir() / f"candidate-{uuid.uuid4().hex[:12]}"
+                candidate_dir.mkdir(parents=True, exist_ok=False)
+                payload = candidate.checkpoint_bytes
+                if payload is None:
+                    raise StageDataError("candidate has no checkpoint bytes")
+                (candidate_dir / "checkpoint.npz").write_bytes(payload)
+                check_upload_limits(
+                    candidate_dir,
+                    "candidate",
+                    getattr(rnd, "limits", {}) or {},
+                )
+                submitted = rnd.submit_candidate(
+                    candidate_dir,
+                    hypothesis=diagnosis.notes or "fake harness candidate",
+                    change_summary=decision.rationale,
+                    configuration=dict(decision.params),
+                    seed=int(decision.params.get("seed", 1)),
+                    checkpoint_paths=["checkpoint.npz"],
+                    code_paths=[],
+                    predict_argv=PREDICT_ARGV,
+                )
+                selected_artifact_id = submitted["artifact_id"]
+                final_action = "promote"
+            else:
+                final_action = "rollback" if evaluation.gate == "rollback" else "keep"
 
     if context is not None:
         budget.record_usage(cpu_seconds=time.process_time() - cpu_started)
@@ -257,17 +331,8 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
     }, state_root=state_root)
 
     reason = decision.rationale
-    ack = rnd.finish(
-        selected_artifact_id=selected_artifact_id,
-        hypothesis=diagnosis.notes or "fake harness candidate",
-        change_summary=decision.rationale,
-        reason=reason,
-        configuration=dict(decision.params),
-        seed=int(decision.params.get("seed", 1)),
-        history_ids=[item["id"] for item in history_records],
-        model_call_ids=list(rnd.call_ids),
-    )
-    record = write_round_record(
+    record_id = f"round-record-{uuid.uuid4().hex}"
+    record_args = dict(
         run_id=str(rnd.frame.get("run_id", "unknown-run")),
         dataset_key=str(rnd.dataset_key),
         round_index=int(rnd.round_index),
@@ -283,13 +348,50 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         budget=budget.to_dict(),
         history_ids=[item["id"] for item in history_records],
         model_call_ids=list(rnd.call_ids),
+        rollback=rollback,
+    )
+    # Persist evidence before the blocking finish/ack exchange.  If the process
+    # is killed or the host rejects the round, the local record still exists.
+    write_round_record(
+        **record_args,
+        record_id=record_id,
+        platform_ack={"received": False, "accepted": False, "source": "pending"},
+        finalize=False,
+    )
+    try:
+        ack = rnd.finish(
+            selected_artifact_id=selected_artifact_id,
+            hypothesis=diagnosis.notes or "fake harness candidate",
+            change_summary=decision.rationale,
+            reason=reason,
+            configuration=dict(decision.params),
+            seed=int(decision.params.get("seed", 1)),
+            history_ids=[item["id"] for item in history_records],
+            model_call_ids=list(rnd.call_ids),
+        )
+    except BaseException as exc:
+        write_round_record(
+            **record_args,
+            record_id=record_id,
+            platform_ack={
+                "received": False,
+                "accepted": False,
+                "source": "rnd.finish",
+                "error": f"{type(exc).__name__}: {exc}"[:512],
+            },
+            finalize=True,
+        )
+        raise
+    record = write_round_record(
+        **record_args,
+        record_id=record_id,
         platform_ack={
             "received": True,
             "accepted": ack.get("accepted") is True,
             "ack_id": ack.get("ack_id"),
             "source": "rnd.finish",
         },
-        rollback=rollback,
+        finalize=True,
     )
     return {
         "final_action": final_action,

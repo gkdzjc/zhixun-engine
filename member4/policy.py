@@ -27,7 +27,7 @@ POLICIES = {
         "max_epochs": 5,
         "window_ratio": 0.3,
         "guidance": (
-            "优先使用近期数据；可比较普通近期微调与结构化剪枝后续训。"
+            "优先使用近期数据；可比较普通近期微调与全量短续训。"
             "无退化时选择no_update，历史同类训练失败时减少搜索。"
         ),
     },
@@ -110,15 +110,9 @@ def candidate_plans(
                 "max_epochs": min(3, max_epochs),
             },
             {
-                "name": "pruned-recent",
-                "action": "retrain_recent",
-                "window_ratio": max(window, 0.5),
-                "max_epochs": min(3, max_epochs),
-                "transform": {
-                    "kind": "prune_hidden",
-                    "keep": 8,
-                    "ranking": "combined",
-                },
+                "name": "full-short",
+                "action": "retrain_full",
+                "max_epochs": min(1, max_epochs),
             },
         ]
         if replay_available:
@@ -179,7 +173,6 @@ def candidate_plans(
             plan["action"],
             plan.get("window_ratio"),
             plan.get("data_mode", "recent"),
-            plan.get("transform", {}).get("kind"),
             plan["max_epochs"],
         )
         if identity in seen:

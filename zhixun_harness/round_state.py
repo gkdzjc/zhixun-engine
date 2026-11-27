@@ -4,7 +4,11 @@ from pathlib import Path
 import hashlib
 import json
 import re
+import time
 import numpy as np
+
+# Keep enough time to upload the state/candidate and receive the platform ack.
+DEFAULT_WALL_RESERVE_SECONDS = 30.0
 
 
 class RoundState:
@@ -79,6 +83,19 @@ class RoundContext:
     training_policy: dict = field(default_factory=dict)
     supported_actions: tuple = ("no_update",)
     estimate_training_cost: object = None
+    wall_seconds: float | None = None
+    limits: dict = field(default_factory=dict)
+    started_monotonic: float = field(default_factory=time.monotonic)
 
     def member_dir(self, name):
         return self.state.member_dir(name)
+
+    def wall_remaining(self):
+        """Seconds left before the platform wall clock, or None when unknown."""
+        if self.wall_seconds is None:
+            return None
+        return float(self.wall_seconds) - (time.monotonic() - self.started_monotonic)
+
+    def wall_expired(self, reserve: float = DEFAULT_WALL_RESERVE_SECONDS) -> bool:
+        remaining = self.wall_remaining()
+        return remaining is not None and remaining <= reserve

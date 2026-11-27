@@ -20,6 +20,11 @@
     },
     "detailed_metrics": {
       "enabled": true
+    },
+    "group_audit": {
+      "enabled": true,
+      "max_groups": 256,
+      "max_fold_regression": 0.02
     }
   },
   "budget": {

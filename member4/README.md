@@ -37,12 +37,11 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 | 任务 | 候选计划 | 选择指标 |
 | --- | --- | --- |
 | A | 全量1 epoch；全量最多5 epoch | Macro-F1 |
-| B | 最近30%；结构化剪枝后最近50%续训 | RMSE |
+| B | 最近30%（按轴承）；全量1 epoch；可用时加入近期历史回放 | RMSE |
 | C | 最近20%，最多2 epoch；全量1 epoch；可用时加入近期历史回放 | RMSE |
 
-结构化剪枝是通用模型变换，不是B专用训练器：根据父模型训练权重计算隐单元贡献，
-保留高贡献单元并把子集权重迁移到同格式的较小MLP。B目前优先验证该候选，A/C
-仍由各自的验证门控决定是否采用。
+所有候选都从同一个父检查点继续训练，保持父模型的任务、特征路径、类别和 MLP
+宽度；平台要求基于官方 baseline 和父检查点续训，不允许提交改变结构的新模型。
 
 训练状态目录还会保存：
 
@@ -50,7 +49,7 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 | --- | --- |
 | `members/training/replay.npz` | 有界、仅训练集、按类别/RUL分层采样的历史回放缓冲区 |
 | `members/training/strategy_stats.json` | 各候选策略的历史平均提升和胜出次数 |
-| `members/training/latest.json` | 最近一轮候选、迁移、逐 epoch 指标和选择结果 |
+| `members/training/latest.json` | 最近一轮候选、逐 epoch 指标和选择结果 |
 | `members/training/audit.jsonl` | 不可覆盖的历史候选审计 |
 
 可选候选会根据历史策略统计重新排序；已证明长期无效的候选会降低优先级。
@@ -61,9 +60,9 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 | --- | --- | ---: | ---: |
 | 父模型 | - | - | 681.16 |
 | 普通近期更新 | 最近30% | 3 | 631.88 |
-| 结构化剪枝 | 最近50% | 3 | **463.44** |
 
-剪枝结果仍需在更多轴承分组切分和平台试运行中复核；候选始终要经过成员5门控。
+该表为历史对照。结构化剪枝候选已移除；平台反馈明确要求候选必须基于父检查点
+续训，不能改变模型结构。候选始终要经过成员5门控。
 
 ## 安全约束
 

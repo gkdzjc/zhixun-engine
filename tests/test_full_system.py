@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 from member2.drift import DriftDiagnoser
@@ -9,8 +10,10 @@ from member3.decider import LLMDecider
 from member4.trainer import CandidateTrainer
 from member5.evaluator import EvaluationGate
 from tests.test_member3_round import round_object
+from tests.test_round_protocol import PACKAGES
 from zhixun_harness.components import build_pipeline
 from zhixun_harness.config import load_config
+from zhixun_harness.official import import_baselines
 from zhixun_harness.round_runner import run_round
 
 
@@ -64,7 +67,7 @@ def test_full_a_adaptive_round_trains_evaluates_and_promotes(monkeypatch, tmp_pa
     assert list((tmp_path / "work" / "records").glob("*.json"))
 
 
-def test_full_b_pruned_candidate_passes_member5_gate(monkeypatch, tmp_path):
+def test_full_b_candidate_continues_parent_architecture(monkeypatch, tmp_path):
     monkeypatch.setenv("CONTEST_WORK", str(tmp_path / "work"))
     config = load_config(FULL_CONFIG)
     rnd, _output = round_object(
@@ -73,15 +76,30 @@ def test_full_b_pruned_candidate_passes_member5_gate(monkeypatch, tmp_path):
         decision={
             "action": "adaptive_update",
             "params": {"max_candidates": 3, "max_epochs": 5, "seed": 42},
-            "rationale": "全系统集成测试：比较近期微调与结构化剪枝候选。",
+            "rationale": "全系统集成测试：在 B 包上比较近期微调与全量短续训。",
         },
     )
 
     result = run_round(rnd, config=config)
 
-    assert result["candidate"].config["selected_plan"]["name"] == "pruned-recent"
-    assert result["evaluation"].gate == "promote"
-    assert result["evaluation"].candidate_metrics["rmse"] < (
-        result["evaluation"].baseline_metrics["rmse"]
-    )
-    assert result["final_action"] == "promote"
+    candidate = result["candidate"]
+    assert candidate is not None
+    selected = candidate.config["selected_plan"]
+    assert "transform" not in selected
+    assert selected["name"] in {
+        "recent-short",
+        "recent-selected",
+        "full-short",
+        "replay-recent",
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "checkpoint.npz"
+        path.write_bytes(candidate.checkpoint_bytes)
+        continued = import_baselines().model.Model.load(path)
+    parent = import_baselines().model.Model.load(PACKAGES["B"] / "checkpoint.npz")
+    assert continued.meta["hidden"] == parent.meta["hidden"]
+    assert continued.meta["paths"] == parent.meta["paths"]
+    assert continued.meta["classes"] == parent.meta["classes"]
+    assert continued.meta["parameter_count"] == parent.meta["parameter_count"]
+    assert continued.meta["steps"] > parent.meta["steps"]
+    assert continued.meta["epochs"] > parent.meta["epochs"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import math
 import tempfile
 import time
 import uuid
@@ -13,10 +14,17 @@ import numpy as np
 
 from member4.policy import candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
-from zhixun_harness.contracts import CandidateModel
+from zhixun_harness.contracts import CandidateModel, now_utc
 from zhixun_harness.errors import BudgetExceeded, TrainingError
 from zhixun_harness.hashing import sha256_bytes
 from zhixun_harness.official import import_baselines
+from zhixun_harness.round_state import DEFAULT_WALL_RESERVE_SECONDS
+
+# Fallback before a completed run has produced a measurement: 0.02 s per 1000
+# rows per epoch, matching the original conservative constant.
+DEFAULT_CPU_SECONDS_PER_ROW_EPOCH = 2e-5
+CPU_ESTIMATE_SAFETY = 1.2
+CPU_COST_STATS_FILE = "cost_stats.json"
 
 
 def _validation_metrics(model, bundle) -> dict[str, float]:
@@ -54,53 +62,76 @@ def _better(value: float, current: float | None, direction: str) -> bool:
     return value > current if direction == "maximize" else value < current
 
 
-def _prune_hidden(model, parent, keep: int, ranking: str):
-    hidden = int(parent.meta["hidden"])
-    if keep >= hidden:
-        return model, None
-    if ranking == "input_norm":
-        score = np.linalg.norm(parent.params["w1"], axis=0)
-    elif ranking == "output_abs":
-        score = np.linalg.norm(parent.params["w2"], axis=1)
-    else:
-        score = np.linalg.norm(parent.params["w1"], axis=0) * np.linalg.norm(
-            parent.params["w2"], axis=1
-        )
-    keep = max(1, min(int(keep), hidden))
-    selected = np.sort(np.argsort(score)[-keep:])
+def recent_window_indices(group_ids, count: int, ratio: float) -> np.ndarray:
+    """Indices of the most recent ``ratio`` of every group, in row order.
 
-    for name, source, target in (
-        ("params", parent.params, model.params),
-        ("first", parent.first, model.first),
-        ("second", parent.second, model.second),
-    ):
-        if name == "params":
-            target["w1"][:] = source["w1"][:, selected]
-            target["b1"][:] = source["b1"][selected]
-            target["w2"][:] = source["w2"][selected]
-        else:
-            target["w1"][:] = source["w1"][:, selected]
-            target["b1"][:] = source["b1"][selected]
-            target["w2"][:] = source["w2"][selected]
-    model.params["b2"][:] = parent.params["b2"]
-    model.first["b2"][:] = parent.first["b2"]
-    model.second["b2"][:] = parent.second["b2"]
-    model.mean = parent.mean.copy()
-    model.scale = parent.scale.copy()
-    model.meta = dict(parent.meta)
-    model.meta.update(
-        hidden=keep,
-        parameter_count=sum(value.size for value in model.params.values()),
-        migration={
-            "kind": "hidden_unit_prune",
-            "parent_hidden": hidden,
-            "keep": keep,
-            "ranking": ranking,
-            "selected": selected.tolist(),
-        },
-    )
-    model.validate()
-    return model, model.meta["migration"]
+    B/C public projections are ordered by bearing/unit.  A global tail slice
+    keeps only the last few bearings instead of the latest cycles of every
+    bearing, so windows are taken per group.  When groups are unavailable or
+    singleton (one group per row), the historical global-tail behaviour is
+    preserved.
+    """
+
+    ratio = float(ratio)
+    if not 0 < ratio <= 1:
+        raise TrainingError("window_ratio must be in (0, 1]")
+    if count <= 0:
+        return np.zeros(0, dtype=np.int64)
+    groups = list(group_ids or ())
+    if len(groups) != count:
+        start = int(count * (1.0 - ratio))
+        return np.arange(start, count, dtype=np.int64)
+    unique = set(groups)
+    if len(unique) <= 1 or len(unique) == count:
+        start = int(count * (1.0 - ratio))
+        return np.arange(start, count, dtype=np.int64)
+    buckets: dict[str, list[int]] = {}
+    for index, group in enumerate(groups):
+        buckets.setdefault(str(group), []).append(index)
+    selected: list[int] = []
+    for indices in buckets.values():
+        keep = max(1, math.ceil(len(indices) * ratio))
+        selected.extend(indices[-keep:])
+    return np.asarray(sorted(selected), dtype=np.int64)
+
+
+def _wall_expired(context, reserve: float = DEFAULT_WALL_RESERVE_SECONDS) -> bool:
+    """True when the platform wall clock is too close to start more training."""
+    method = getattr(context, "wall_expired", None)
+    if callable(method):
+        return bool(method(reserve))
+    remaining = getattr(context, "wall_remaining", None)
+    if callable(remaining):
+        value = remaining()
+        return value is not None and value <= reserve
+    return False
+
+
+ARCHITECTURE_KEYS = (
+    "format",
+    "device",
+    "task",
+    "paths",
+    "classes",
+    "hidden",
+    "parameter_count",
+)
+
+
+def _assert_parent_architecture(parent_meta, candidate_meta):
+    """Candidates must continue the official baseline, not replace its model.
+
+    The platform requires training to resume from the provided parent
+    checkpoint.  Changing the hidden width, input paths, classes or task makes
+    the artifact a different model even when some weights are migrated.
+    """
+
+    for key in ARCHITECTURE_KEYS:
+        if parent_meta.get(key) != candidate_meta.get(key):
+            raise TrainingError(
+                f"candidate {key} differs from the parent checkpoint; "
+                "only continued training of the parent architecture is allowed"
+            )
 
 
 class CandidateTrainer:
@@ -148,9 +179,83 @@ class CandidateTrainer:
         else:
             epochs = int(params.get("epochs", 1))
 
-        # This estimate is deliberately conservative. Replace the constant after
-        # timing representative A/B/C runs under the contest resource limit.
-        return float(epochs * max(rows, 1000) / 1000 * 0.02)
+        # Start from a conservative constant, then use this dataset's measured
+        # seconds per row-epoch once a completed run has stored one.
+        coefficient = self._cost_coefficient() * CPU_ESTIMATE_SAFETY
+        return float(epochs * max(rows, 1000) * coefficient)
+
+    def _cost_stats_path(self):
+        member_dir = getattr(self.context, "member_dir", None)
+        if not callable(member_dir):
+            return None
+        return member_dir("training") / CPU_COST_STATS_FILE
+
+    def _load_cost_stats(self) -> dict:
+        path = self._cost_stats_path()
+        if path is None or path.is_symlink() or not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _cost_coefficient(self) -> float:
+        key = str(getattr(self.context, "dataset_key", "") or "")
+        entry = self._load_cost_stats().get(key, {})
+        value = entry.get("cpu_seconds_per_row_epoch") if isinstance(entry, dict) else None
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and 1e-9 < float(value) < 1e-2
+        ):
+            return float(value)
+        return DEFAULT_CPU_SECONDS_PER_ROW_EPOCH
+
+    def _record_cost_units(self, row_epochs: int, cpu_seconds: float) -> None:
+        """Update the per-dataset CPU coefficient from a completed run."""
+        if row_epochs <= 0:
+            return
+        if (
+            isinstance(cpu_seconds, bool)
+            or not isinstance(cpu_seconds, (int, float))
+            or cpu_seconds <= 0
+        ):
+            return
+        measurement = float(cpu_seconds) / float(row_epochs)
+        if not 1e-9 < measurement < 1e-2:
+            return
+        path = self._cost_stats_path()
+        if path is None:
+            return
+        stats = self._load_cost_stats()
+        key = str(getattr(self.context, "dataset_key", "") or "")
+        entry = stats.get(key)
+        if not isinstance(entry, dict):
+            entry = {}
+        samples = int(entry.get("samples", 0)) + 1
+        previous = entry.get("cpu_seconds_per_row_epoch")
+        if (
+            isinstance(previous, (int, float))
+            and not isinstance(previous, bool)
+            and previous > 0
+        ):
+            mean = (float(previous) * (samples - 1) + measurement) / samples
+        else:
+            mean = measurement
+        stats[key] = {
+            "cpu_seconds_per_row_epoch": float(mean),
+            "samples": samples,
+            "last_measurement": float(measurement),
+            "updated_at": now_utc(),
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + f".tmp-{uuid.uuid4().hex}")
+        temporary.write_text(
+            json.dumps(stats, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(path)
 
     def train_candidate(self, bundle, decision, active, budget):
         """Train from the active checkpoint without mutating or promoting it."""
@@ -174,6 +279,8 @@ class CandidateTrainer:
         if decision.action == "adaptive_update":
             return self._adaptive_candidate(bundle, decision, active, budget)
 
+        if _wall_expired(self.context):
+            raise BudgetExceeded("wall clock exhausted before training", name="wall_seconds")
         train_x, train_y = self._training_data(
             bundle,
             window_ratio=decision.params.get("window_ratio")
@@ -205,7 +312,12 @@ class CandidateTrainer:
             raise TrainingError(
                 f"industrial model training failed: {type(exc).__name__}: {exc}"
             ) from exc
-        budget.consume_cpu(time.process_time() - started)
+        cpu_used = time.process_time() - started
+        budget.consume_cpu(cpu_used)
+        self._record_cost_units(
+            len(train_x) * int(decision.params["epochs"]),
+            cpu_used,
+        )
 
         candidate = self._candidate_from_model(
             model,
@@ -252,12 +364,9 @@ class CandidateTrainer:
     def _training_data(self, bundle, *, window_ratio=None, replay=None, replay_fraction=0.0):
         train_x, train_y = bundle.features, bundle.targets
         if window_ratio is not None:
-            ratio = float(window_ratio)
-            if not 0 < ratio <= 1:
-                raise TrainingError("window_ratio must be in (0, 1]")
-            start = int(len(train_x) * (1.0 - ratio))
-            train_x = train_x[start:]
-            train_y = train_y[start:]
+            indices = recent_window_indices(bundle.group_ids, len(train_x), window_ratio)
+            train_x = train_x[indices]
+            train_y = train_y[indices]
         if replay is not None and replay_fraction > 0:
             current_ids = {str(identity) for identity in bundle.ids}
             replay_indices = [
@@ -275,24 +384,6 @@ class CandidateTrainer:
         if not len(train_x):
             raise TrainingError("training window is empty")
         return train_x, train_y
-
-    def _model_for_plan(self, parent, bundle, plan):
-        transform = plan.get("transform") or {}
-        if transform.get("kind") != "prune_hidden":
-            return deepcopy(parent), None
-        keep = int(transform.get("keep", parent.meta["hidden"]))
-        template = import_baselines().model.Model(
-            parent.meta["task"],
-            parent.meta["paths"],
-            parent.meta["classes"],
-            bundle.features,
-            bundle.targets,
-            hidden=max(1, min(keep, parent.meta["hidden"])),
-            seed=parent.meta["seed"],
-            learning_rate=parent.meta["learning_rate"],
-            batch_size=parent.meta["batch_size"],
-        )
-        return _prune_hidden(template, parent, keep, str(transform.get("ranking", "combined")))
 
     def _adaptive_candidate(self, bundle, decision, active, budget):
         validation = getattr(self.context, "eval_bundle", None)
@@ -339,7 +430,11 @@ class CandidateTrainer:
         selected_plan = None
         selected_metric = None
         parent_path = Path(self.context.checkpoint_path)
+        total_row_epochs = 0
+        total_cpu = 0.0
         for plan in plans:
+            if _wall_expired(self.context):
+                break
             started = time.process_time()
             trial = {
                 "name": plan["name"],
@@ -348,8 +443,6 @@ class CandidateTrainer:
                 "requested_epochs": plan["max_epochs"],
                 "epochs": [],
             }
-            if plan.get("transform"):
-                trial["transform"] = deepcopy(plan["transform"])
             if plan.get("data_mode"):
                 trial["data_mode"] = plan["data_mode"]
             epoch_best = None
@@ -357,9 +450,7 @@ class CandidateTrainer:
             epoch_best_loss = None
             try:
                 parent_model = import_baselines().model.Model.load(parent_path)
-                model, migration = self._model_for_plan(parent_model, bundle, plan)
-                if migration:
-                    trial["migration"] = migration
+                model = deepcopy(parent_model)
                 train_x, train_y = self._training_data(
                     bundle,
                     window_ratio=plan.get("window_ratio"),
@@ -368,7 +459,10 @@ class CandidateTrainer:
                 )
                 trial["training_rows"] = int(len(train_x))
                 for epoch in range(1, plan["max_epochs"] + 1):
+                    if _wall_expired(self.context):
+                        break
                     losses = model.fit(train_x, train_y, 1)
+                    total_row_epochs += len(train_x)
                     metrics = _validation_metrics(model, validation)
                     if metric_name not in metrics:
                         raise TrainingError(f"validation metric is missing: {metric_name}")
@@ -391,7 +485,9 @@ class CandidateTrainer:
             except Exception as exc:
                 trial["error"] = f"{type(exc).__name__}: {exc}"[:512]
             finally:
-                budget.consume_cpu(time.process_time() - started)
+                elapsed = time.process_time() - started
+                budget.consume_cpu(elapsed)
+                total_cpu += elapsed
             trials.append(trial)
 
             if epoch_best is not None and _better(epoch_best_metric, selected_metric, direction):
@@ -401,7 +497,13 @@ class CandidateTrainer:
                 selected_loss = epoch_best_loss
                 selected_metrics = dict(trial["best_metrics"])
 
+        self._record_cost_units(total_row_epochs, total_cpu)
         if selected is None:
+            if _wall_expired(self.context):
+                raise BudgetExceeded(
+                    "wall clock exhausted before any adaptive candidate",
+                    name="wall_seconds",
+                )
             detail = trials[-1].get("error", "all candidate plans failed") if trials else "no plans"
             raise TrainingError(f"adaptive search produced no candidate: {detail}")
 
@@ -455,6 +557,16 @@ class CandidateTrainer:
     def _candidate_from_model(
         self, model, bundle, decision, active, *, training_metrics, config
     ):
+        parent_path = getattr(self.context, "checkpoint_path", None)
+        if parent_path is None:
+            raise TrainingError("verified parent checkpoint is required")
+        parent = import_baselines().model.Model.load(parent_path)
+        _assert_parent_architecture(parent.meta, model.meta)
+        if int(model.meta.get("steps", 0)) <= int(parent.meta.get("steps", 0)):
+            raise TrainingError(
+                "candidate did not advance the parent checkpoint; "
+                "training must continue from the official baseline"
+            )
         with tempfile.TemporaryDirectory(prefix="zhixun-member4-") as directory:
             checkpoint = Path(directory) / "checkpoint.npz"
             model.save(checkpoint)

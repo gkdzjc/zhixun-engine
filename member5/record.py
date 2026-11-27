@@ -172,6 +172,8 @@ def write_round_record(
     provenance: dict | None = None,
     rollback: dict | None = None,
     output_root: str | Path | None = None,
+    record_id: str | None = None,
+    finalize: bool = True,
 ) -> dict:
     bundle_record = _as_dict(bundle) or {}
     eval_record = _as_dict(eval_bundle) or {}
@@ -182,7 +184,7 @@ def write_round_record(
 
     record = {
         "schema_version": RECORD_SCHEMA,
-        "record_id": f"round-record-{uuid.uuid4().hex}",
+        "record_id": record_id or f"round-record-{uuid.uuid4().hex}",
         "run_id": str(run_id),
         "dataset_key": str(dataset_key),
         "round_index": int(round_index),
@@ -261,6 +263,10 @@ def write_round_record(
     )
     path = root / filename
     _atomic_write(path, record)
+    if not finalize:
+        # Provisional evidence written before ``rnd.finish``.  Index and
+        # SwanLab are only updated after the platform acknowledges the round.
+        return {"path": str(path), "mode": "offline", "status": "local_only"}
 
     record["swanlab"] = _upload_swanlab(record)
     record["acceptance"] = acceptance_packet(record)

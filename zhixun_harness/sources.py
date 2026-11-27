@@ -18,6 +18,16 @@ from .errors import ConfigError, StageDataError
 MANIFEST_SCHEMA = "stage-manifest.v1"
 ALLOWED_STAGE_FILES = {"profile.json", "features.jsonl", "labels.jsonl"}
 
+# Public workspace rows carry provenance under ``meta``.  Grouping by source
+# batch, bearing or engine unit keeps "recent" windows and group-disjoint
+# robustness folds meaningful; falling back to the row id silently makes every
+# row a singleton group and turns those checks into row-level noise.
+DEFAULT_GROUP_FIELDS = {
+    "A": ("meta.source_batch",),
+    "B": ("meta.bearing",),
+    "C": ("meta.source_subset", "meta.unit"),
+}
+
 
 class StageSource(Protocol):
     def next(self) -> StageDescriptor | None: ...
@@ -147,9 +157,11 @@ class WorkspaceV2Source:
         classes = task.get("classes")
         if classes is None and task_type == "classification":
             classes = sorted({row.get("answer") for row in self._train_rows if isinstance(row.get("answer"), str)})
-        group_field = task.get("group_field") or "id"
-        if isinstance(group_field, list):
-            group_field = tuple(group_field)
+        # Always materialise an explicit ``group`` column in the label
+        # projection.  The task contract wins; otherwise use the dataset's
+        # documented provenance field (``meta.bearing`` etc.).
+        self._group_fields = self._resolve_group_fields(task)
+        group_field = "group"
         forbidden = task.get("forbidden_input_fields")
         if not forbidden:
             forbidden = list(DEFAULT_FORBIDDEN)
@@ -165,6 +177,43 @@ class WorkspaceV2Source:
             forbidden_input_fields=tuple(forbidden),
             group_split=str(task.get("group_split") or "allow_overlap"),
         )
+
+    def _resolve_group_fields(self, task: Mapping) -> tuple[str, ...]:
+        declared = task.get("group_field")
+        if isinstance(declared, str) and declared:
+            return (declared,)
+        if isinstance(declared, (list, tuple)) and declared:
+            fields = tuple(str(item) for item in declared if str(item))
+            if fields:
+                return fields
+        return DEFAULT_GROUP_FIELDS.get(str(self.rnd.dataset_key), ("id",))
+
+    @staticmethod
+    def _lookup_field(row: Mapping, field: str):
+        if field in row and not isinstance(row[field], (dict, list)):
+            return row[field]
+        current = row
+        for part in field.split("."):
+            if not isinstance(current, dict) or part not in current:
+                return None
+            current = current[part]
+        if isinstance(current, (dict, list)) or current is None:
+            return None
+        return current
+
+    def _group_for_row(self, row: Mapping) -> str:
+        fields = self._group_fields
+        if tuple(fields) == ("id",):
+            return str(row["id"])
+        parts = []
+        for field in fields:
+            value = self._lookup_field(row, field)
+            if value is None:
+                # A missing provenance field must not merge unrelated rows.
+                # Falling back to the row id keeps the round runnable.
+                return str(row["id"])
+            parts.append(str(value))
+        return "|".join(parts) or str(row["id"])
 
     def next(self) -> StageDescriptor | None:
         if self._used:
@@ -190,7 +239,7 @@ class WorkspaceV2Source:
             ))
             if "answer" in row:
                 label_lines.append(json.dumps(
-                    {"id": row["id"], "answer": row["answer"], "group": row["id"]},
+                    {"id": row["id"], "answer": row["answer"], "group": self._group_for_row(row)},
                     ensure_ascii=False,
                 ))
             if len(feature_lines) > max_rows:
