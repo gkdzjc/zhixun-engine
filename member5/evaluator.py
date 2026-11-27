@@ -54,6 +54,10 @@ METRIC_DIRECTIONS = {
     "balanced_accuracy": "maximize",
     "rmse": "minimize",
     "mae": "minimize",
+    # C also reports the NASA asymmetric score; like MAE it is an auxiliary
+    # metric, so a candidate that blows up the tail is rejected even if RMSE
+    # improves.  The relative tolerance is ``max_regression`` (2% by default).
+    "nasa_score": "minimize",
 }
 
 

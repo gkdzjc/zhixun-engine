@@ -258,6 +258,35 @@ def test_state_tracks_changes_separately_and_restarts(tmp_path):
     assert result["validation"].new_mask.tolist() == [True, True]
 
 
+def test_row_state_is_compact_and_migrates_legacy_json(tmp_path):
+    state = RoundState(tmp_path)
+    count = 5000
+    bundle = SimpleNamespace(
+        ids=tuple(f"id{index}" for index in range(count)),
+        features=np.arange(count, dtype=float).reshape(-1, 1),
+        targets=np.zeros(count, dtype=np.int64),
+    )
+    first = track_rows(state, {"train": bundle})
+    assert first["train"].new_mask.all()
+    assert (tmp_path / "rows.npz").is_file()
+    assert not (tmp_path / "rows.json").exists()
+    assert (tmp_path / "rows.npz").stat().st_size < count * 16
+
+    # Re-open: everything is already seen.
+    assert not track_rows(state, {"train": bundle})["train"].new_mask.any()
+
+    # Simulate a legacy rows.json and verify the migration keeps identities.
+    with np.load(tmp_path / "rows.npz") as data:
+        train = data["train"]
+    legacy = {"train": [f"{int(value):016x}" for value in train]}
+    (tmp_path / "rows.json").write_text(json.dumps(legacy), encoding="utf-8")
+    (tmp_path / "rows.npz").unlink()
+    migrated = track_rows(state, {"train": bundle})
+    assert not migrated["train"].new_mask.any()
+    assert (tmp_path / "rows.npz").is_file()
+    assert not (tmp_path / "rows.json").exists()
+
+
 def test_configs_and_missing_trainer_are_explicit():
     config = load_config("configs/harness.member3.json")
     pipeline = build_pipeline(config, Gateway())

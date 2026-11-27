@@ -17,6 +17,7 @@ from member4.replay import load_buffer, update_buffer
 from zhixun_harness.contracts import CandidateModel, now_utc
 from zhixun_harness.errors import BudgetExceeded, TrainingError
 from zhixun_harness.hashing import sha256_bytes
+from zhixun_harness.metrics import nasa_asymmetric_score
 from zhixun_harness.official import import_baselines
 from zhixun_harness.round_state import DEFAULT_WALL_RESERVE_SECONDS
 
@@ -60,12 +61,16 @@ def _metric_scores(task_type, targets, predictions, classes) -> dict[str, float]
 
 
 def _validation_metrics(model, bundle) -> dict[str, float]:
-    return _metric_scores(
+    predictions = model.predict(bundle.features)
+    metrics = _metric_scores(
         bundle.task_type,
         bundle.targets,
-        model.predict(bundle.features),
+        predictions,
         bundle.classes,
     )
+    if str(getattr(bundle, "task_id", "")) == "C" and bundle.task_type == "regression":
+        metrics["nasa_score"] = nasa_asymmetric_score(bundle.targets, predictions)
+    return metrics
 
 
 def _regression_group_deltas(candidate, parent, bundle, metric_name, direction,
@@ -195,6 +200,41 @@ def _better(value: float, current: float | None, direction: str) -> bool:
     if current is None:
         return True
     return value > current if direction == "maximize" else value < current
+
+
+def _auxiliary_is_safe(metrics, parent_metrics, *, task_id: str, max_regression: float) -> bool:
+    """Approximate member5's auxiliary gate before selecting a candidate."""
+
+    if str(task_id) != "C":
+        return True
+    for name in ("mae", "nasa_score"):
+        before = parent_metrics.get(name)
+        after = metrics.get(name)
+        if before is None or after is None:
+            continue
+        before = float(before)
+        after = float(after)
+        regression = after - before
+        limit = float(max_regression) * max(abs(before), 1e-12)
+        if regression > limit:
+            return False
+    return True
+
+
+def _prefer_candidate(
+    value: float,
+    safe: bool,
+    current_value: float | None,
+    current_safe: bool,
+    direction: str,
+) -> bool:
+    """Keep gate-safe candidates ahead of unsafe ones, then compare metric."""
+
+    if current_value is None:
+        return True
+    if safe != current_safe:
+        return safe
+    return _better(value, current_value, direction)
 
 
 def _tail_indices(count: int, ratio: float, new_mask=None) -> np.ndarray:
@@ -736,6 +776,7 @@ class CandidateTrainer:
         ))
         if direction not in ("maximize", "minimize"):
             raise TrainingError("invalid validation metric direction")
+        max_regression = float(gate.get("max_regression", 0.02))
 
         new_fraction = 1.0
         new_rows = getattr(self.context, "new_rows", None)
@@ -779,6 +820,7 @@ class CandidateTrainer:
         selected_plan = None
         selected_metric = None
         selected_selection = None
+        selected_safe = False
         selected_group = None
         selected_worst = None
         parent_path = Path(self.context.checkpoint_path)
@@ -804,6 +846,7 @@ class CandidateTrainer:
             epoch_best = None
             epoch_best_metric = None
             epoch_best_selection = None
+            epoch_best_safe = False
             epoch_best_loss = None
             try:
                 parent_model = import_baselines().model.Model.load(parent_path)
@@ -873,11 +916,25 @@ class CandidateTrainer:
                     )
                     if metric_name not in metrics:
                         raise TrainingError(f"validation metric is missing: {metric_name}")
+                    if (
+                        str(validation.task_id) == "C"
+                        and validation.task_type == "regression"
+                    ):
+                        metrics["nasa_score"] = nasa_asymmetric_score(
+                            validation.targets, predictions
+                        )
                     score = float(metrics[metric_name])
+                    gate_safe = _auxiliary_is_safe(
+                        metrics,
+                        parent_metrics,
+                        task_id=validation.task_id,
+                        max_regression=max_regression,
+                    )
                     epoch_record = {
                         "epoch": epoch,
                         "loss": float(losses[-1]),
                         "metrics": dict(metrics),
+                        "gate_safe": gate_safe,
                     }
                     trial["epochs"].append(epoch_record)
                     mean_delta = (
@@ -906,12 +963,20 @@ class CandidateTrainer:
                         selection_score += WORST_BATCH_BONUS * (
                             parent_worst_batch - worst_batch
                         )
-                    if _better(selection_score, epoch_best_selection, "maximize"):
+                    if _prefer_candidate(
+                        selection_score,
+                        gate_safe,
+                        epoch_best_selection,
+                        epoch_best_safe,
+                        "maximize",
+                    ):
                         epoch_best = deepcopy(model)
                         epoch_best_metric = score
                         epoch_best_selection = selection_score
+                        epoch_best_safe = gate_safe
                         epoch_best_loss = float(losses[-1])
                         trial["best_epoch"] = epoch
+                        trial["best_gate_safe"] = gate_safe
                         trial["best_metrics"] = dict(metrics)
                         trial["best_loss"] = epoch_best_loss
                         trial["selection_score"] = selection_score
@@ -946,7 +1011,20 @@ class CandidateTrainer:
                     )
                     if metric_name not in swa_metrics:
                         raise TrainingError(f"validation metric is missing: {metric_name}")
+                    if (
+                        str(validation.task_id) == "C"
+                        and validation.task_type == "regression"
+                    ):
+                        swa_metrics["nasa_score"] = nasa_asymmetric_score(
+                            validation.targets, swa_predictions
+                        )
                     swa_score = float(swa_metrics[metric_name])
+                    swa_safe = _auxiliary_is_safe(
+                        swa_metrics,
+                        parent_metrics,
+                        task_id=validation.task_id,
+                        max_regression=max_regression,
+                    )
                     swa_mean_delta = (
                         swa_score - parent_score
                         if direction == "maximize"
@@ -991,12 +1069,20 @@ class CandidateTrainer:
                             "degraded_delta": swa_group["degraded_delta"],
                             "group_count": swa_group["group_count"],
                         })
-                    if _better(swa_selection, epoch_best_selection, "maximize"):
+                    if _prefer_candidate(
+                        swa_selection,
+                        swa_safe,
+                        epoch_best_selection,
+                        epoch_best_safe,
+                        "maximize",
+                    ):
                         epoch_best = swa_model
                         epoch_best_metric = swa_score
                         epoch_best_selection = swa_selection
+                        epoch_best_safe = swa_safe
                         epoch_best_loss = float(losses[-1]) if losses else 0.0
                         trial["best_epoch"] = f"swa-{len(chosen)}"
+                        trial["best_gate_safe"] = swa_safe
                         trial["best_metrics"] = dict(swa_metrics)
                         trial["best_loss"] = epoch_best_loss
                         trial["selection_score"] = swa_selection
@@ -1023,11 +1109,18 @@ class CandidateTrainer:
                 total_cpu += elapsed
             trials.append(trial)
 
-            if epoch_best is not None and _better(epoch_best_selection, selected_selection, "maximize"):
+            if epoch_best is not None and _prefer_candidate(
+                epoch_best_selection,
+                epoch_best_safe,
+                selected_selection,
+                selected_safe,
+                "maximize",
+            ):
                 selected = epoch_best
                 selected_plan = plan
                 selected_metric = epoch_best_metric
                 selected_selection = epoch_best_selection
+                selected_safe = epoch_best_safe
                 selected_loss = epoch_best_loss
                 selected_metrics = dict(trial["best_metrics"])
                 selected_group = trial.get("worst_group")
@@ -1070,6 +1163,7 @@ class CandidateTrainer:
             config={
                 "action": "adaptive_update",
                 "selected_plan": dict(selected_plan),
+                "selected_gate_safe": bool(selected_safe),
                 "max_candidates": int(decision.params["max_candidates"]),
                 "max_epochs": int(decision.params["max_epochs"]),
                 "window_mode": str(selected_plan.get("window_mode", "global")),

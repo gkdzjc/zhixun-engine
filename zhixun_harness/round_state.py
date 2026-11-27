@@ -41,26 +41,82 @@ class RowDelta:
     previous_count: int
 
 
+ROW_STATE_FILE = "rows.npz"
+LEGACY_ROW_STATE_FILE = "rows.json"
+
+
+def _row_hash(bundle, index) -> int:
+    """First 64 bits of the SHA-256 of (id, features, target).
+
+    A full 64-character hex digest per row made C's state grow to ~9 MB; the
+    truncated value keeps the same identity semantics in 8 bytes per row.
+    Collision probability for 10^5 rows is ~10^-9.
+    """
+    target = None if bundle.targets is None else np.asarray(bundle.targets[index]).tolist()
+    data = [bundle.ids[index], np.asarray(bundle.features[index]).tolist(), target]
+    digest = hashlib.sha256(
+        json.dumps(data, sort_keys=True, allow_nan=False).encode()
+    ).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
+def _load_row_hashes(state) -> dict:
+    path = state.root / ROW_STATE_FILE
+    previous: dict[str, np.ndarray] = {}
+    if path.is_file():
+        with np.load(path) as data:
+            for split in data.files:
+                previous[split] = np.asarray(data[split], dtype=np.uint64)
+        return previous
+    legacy = state.read(LEGACY_ROW_STATE_FILE, {}) or {}
+    for split, values in legacy.items():
+        try:
+            previous[split] = np.asarray(
+                [int(str(value)[:16], 16) for value in values], dtype=np.uint64
+            )
+        except (TypeError, ValueError):
+            previous[split] = np.zeros(0, dtype=np.uint64)
+    return previous
+
+
+def _write_row_hashes(state, previous: dict) -> None:
+    if not previous:
+        return
+    path = state.root / ROW_STATE_FILE
+    temporary = state.root / "rows.tmp.npz"
+    np.savez(
+        temporary,
+        **{split: np.asarray(values, dtype=np.uint64) for split, values in previous.items()},
+    )
+    temporary.replace(path)
+    legacy = state.root / LEGACY_ROW_STATE_FILE
+    if legacy.is_file():
+        legacy.unlink()
+
+
 def track_rows(state, bundles):
     """Track authorized sample ids AND content. Changed content counts as new.
 
     Validation identities stay in a separate namespace; they never become training rows.
     State is scoped by dataset by the caller. No attempt to infer hidden labels.
     """
-    previous = state.read("rows.json", {})
+    previous = _load_row_hashes(state)
     result = {}
     for split, bundle in bundles.items():
         if bundle is None:
             continue
-        seen = set(previous.get(split, []))
-        keys = []
-        for i, row in enumerate(bundle.features):
-            target = None if bundle.targets is None else np.asarray(bundle.targets[i]).tolist()
-            data = [bundle.ids[i], np.asarray(row).tolist(), target]
-            keys.append(hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest())
-        result[split] = RowDelta(np.array([k not in seen for k in keys], dtype=bool), "id+content", len(seen))
-        previous[split] = sorted(seen | set(keys))
-    state.write("rows.json", previous)
+        seen = previous.get(split, np.zeros(0, dtype=np.uint64))
+        keys = np.asarray(
+            [_row_hash(bundle, index) for index in range(len(bundle.features))],
+            dtype=np.uint64,
+        )
+        if len(seen):
+            new_mask = ~np.isin(keys, seen)
+        else:
+            new_mask = np.ones(len(keys), dtype=bool)
+        result[split] = RowDelta(new_mask, "id+content", int(len(seen)))
+        previous[split] = np.union1d(seen, keys)
+    _write_row_hashes(state, previous)
     return result
 
 

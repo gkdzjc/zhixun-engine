@@ -126,6 +126,21 @@ def test_error_metric_tolerance_is_relative():
     assert decision == "rollback" and "relative" in reasons[-1]
 
 
+def test_nasa_score_is_gated_as_an_auxiliary_metric():
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "nasa_score": 1.0e9},
+        {"rmse": 38.0, "nasa_score": 1.1e9},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "rollback"
+    assert any("nasa_score" in item and "regressed" in item for item in reasons)
+
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "nasa_score": 1.0e9},
+        {"rmse": 38.0, "nasa_score": 9.0e8},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "promote", reasons
+
+
 def test_evaluation_gate_promotes_with_same_validation_bundle(tmp_path):
     stage_bundle = bundle()
     active_payload = b"active-checkpoint"
@@ -260,7 +275,7 @@ def test_detailed_metrics_are_written_without_changing_gate(tmp_path, monkeypatc
 
     detailed = DetailedEvaluator()
 
-    def detail_evaluator(path, received_bundle):
+    def detail_evaluator(path, received_bundle, **kwargs):
         is_candidate = Path(path).read_bytes() == candidate_payload
         score = 0.75 if is_candidate else 0.72
         return (

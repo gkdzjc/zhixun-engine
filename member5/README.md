@@ -13,7 +13,10 @@
   绝对指标最差的组（平台 worst 口径）。它只记录稳健性风险，不擅自改变现有
   `promote / rollback` 结论。
 - `member5.metrics`：生成分类逐类 precision/recall/F1、Macro 指标和混淆矩阵；
-  回归额外记录最差批次 RMSE/MAE。详细指标保存在独立审计文件中，不改变门控。
+  回归额外记录最差批次 RMSE/MAE；C 还按成员4同口径计算 NASA 非对称分数
+  （`exp(-d/13)-1` / `exp(d/10)-1`，指数裁剪到 ±50 后取平均）。NASA 作为
+  辅助指标参与门控，默认相对容差 2%（`gate.max_regression`）；成员4 在逐
+  epoch/跨计划选择时也优先 gate-safe 候选。其余详细指标保存在独立审计文件中。
 - `member5.audit`：检查父/候选哈希、真实调用 ID、指标方向、门控理由和
   自适应候选试验，并生成 Markdown、CSV、JSON 三种验收汇总。
 - `member5.offline_acceptance`：分离断网运行状态和 SwanLab 公开证据，

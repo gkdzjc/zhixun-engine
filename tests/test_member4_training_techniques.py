@@ -257,6 +257,25 @@ def test_trials_record_worst_batch_delta():
     assert chosen["worst_batch_rmse"] < 1064.973  # parent worst-batch RMSE
 
 
+def test_c_auxiliary_safety_blocks_unsafe_candidates():
+    from member4.trainer import _auxiliary_is_safe, _prefer_candidate
+
+    parent = {"rmse": 40.0, "mae": 20.0, "nasa_score": 100.0}
+    safe = {"rmse": 39.0, "mae": 20.2, "nasa_score": 101.0}
+    unsafe = {"rmse": 38.0, "mae": 20.2, "nasa_score": 120.0}
+    assert _auxiliary_is_safe(safe, parent, task_id="C", max_regression=0.02)
+    assert not _auxiliary_is_safe(unsafe, parent, task_id="C", max_regression=0.02)
+    assert _prefer_candidate(39.0, True, 38.0, False, "minimize")
+
+
+def test_c_validation_metrics_include_nasa_score():
+    from member4.trainer import _validation_metrics
+
+    model, bundle, _, _, _ = load_case(*PACKAGES[2])
+    metrics = _validation_metrics(model, bundle)
+    assert "nasa_score" in metrics
+
+
 def test_vectorized_group_deltas_match_the_generic_loop():
     from member4.trainer import _group_deltas, _metric_scores
     model, bundle, active, context, parent_path = load_case(*PACKAGES[1])
