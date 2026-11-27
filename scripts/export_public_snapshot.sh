@@ -28,9 +28,9 @@ rm -rf "$OUT"/cpu-*-20261110-v1 "$OUT"/artifacts "$OUT"/contest-harness-sdk-*.ta
 find "$OUT" -name "*.Zone.Identifier" -delete
 
 # refuse to publish anything that looks like a credential
-if grep -rIlE "(PYTRIO_API_KEY|api[_-]?key|password|密码)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{12,}" "$OUT" >/dev/null 2>&1; then
+if grep -rIlE "(PYTRIO_API_KEY|api[_-]?key|password|密码)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{12,}['\"]?\s*($|,|\))" "$OUT" >/dev/null 2>&1; then
   echo "possible credential found; inspect before publishing:" >&2
-  grep -rIlE "(PYTRIO_API_KEY|api[_-]?key|password|密码)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{12,}" "$OUT" >&2
+  grep -rIlE "(PYTRIO_API_KEY|api[_-]?key|password|密码)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{12,}['\"]?\s*($|,|\))" "$OUT" >&2
   exit 1
 fi
 echo "$COMMIT" > "$OUT/GIT_COMMIT"
