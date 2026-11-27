@@ -258,3 +258,64 @@ def test_out_of_range_only_counts_when_it_rises(tmp_path):
         _, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
         assert d.last_report["signals"]["clip_rate"] > 0.1
         assert (d.last_report["signals"]["clip_increase"] > TH["clip_rate"]) is expect_rise
+
+
+def test_first_look_gap_is_not_called_concept_drift(tmp_path):
+    """Round 1: reference = in-sample fit, no earlier rows -> no concept-drift claim."""
+    rng = np.random.default_rng(5)
+    x_old, y_old = _data(600, rng)
+    val = _data(300, rng, flip=0.8)
+    ckpt = _model(tmp_path, x_old, y_old)
+    ctx = _context(tmp_path, checkpoint=ckpt, val=val)
+    diag, d = _run(ctx, x_old, y_old)
+    notes = json.loads(diag.notes)
+    assert notes["baseline_round"] is True
+    assert diag.drift_type not in ("concept", "mixed")
+    assert "泛化差距" in notes["attribution"]
+    # the search size still follows the measured gap
+    assert d.last_report["severity"] in ("mild", "severe")
+
+
+def test_better_earlier_active_model_produces_a_rollback_hint(tmp_path):
+    import hashlib
+    import shutil
+
+    from member2.rules import decision_from_diagnosis
+
+    rng = np.random.default_rng(6)
+    x_old, y_old = _data(600, rng)
+    x_new, y_new = _data(300, rng)
+    val = _data(300, rng)
+    (tmp_path / "good").mkdir()
+    good = _model(tmp_path / "good", x_old, y_old)
+    # the current parent is a damaged copy of the good model
+    model = import_baselines().model.Model.load(good)
+    model.params["w1"] = model.params["w1"] + rng.normal(0, 3.0, model.params["w1"].shape)
+    bad = tmp_path / "bad.npz"
+    model.save(bad)
+    digest = lambda path: "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    ctx = _context(tmp_path, checkpoint=bad, x_old=x_old, x_new=x_new, val=val, sha=digest(bad))
+    ctx.active.stage_id = "model-2"
+    ctx.lineage = [{"artifact_id": "model-1", "checkpoint_sha256": digest(good), "round": 1, "source": "promote"},
+                   {"artifact_id": "model-2", "checkpoint_sha256": digest(bad), "round": 2, "source": "promote"}]
+    ctx.artifacts = [{"artifact_id": "model-1",
+                      "artifact": {"checkpoint_paths": ["checkpoint.npz"], "code_paths": [], "predict_argv": []},
+                      "files": [{"path": "checkpoint.npz", "sha256": digest(good), "size_bytes": 1}]}]
+    copies = ctx.member_dir("drift") / "models"
+    copies.mkdir(parents=True)
+    shutil.copyfile(good, copies / (digest(good).split(":")[1][:16] + ".npz"))
+    diag, _ = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
+    notes = json.loads(diag.notes)
+    assert notes["rollback_hint"]["target_artifact_id"] == "model-1"
+    # training stays the recommendation; the old model competes with the candidate later
+    assert diag.recommendation != "rollback"
+    assert "额外候选" in notes["rule"]
+    # when this round would not train anyway, the hint becomes the recommendation
+    budget = BudgetState.from_config({"cpu_seconds": 1})
+    budget.record_usage(cpu_seconds=1)
+    diag, _ = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new], budget=budget)
+    assert diag.recommendation == "rollback"
+    decision = decision_from_diagnosis(diag)
+    assert decision.action == "rollback" and decision.params == {"target_artifact_id": "model-1"}
+    # the parent is kept too, so the next round can score it
+    assert (copies / (digest(bad).split(":")[1][:16] + ".npz")).is_file()

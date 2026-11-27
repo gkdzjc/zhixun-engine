@@ -49,12 +49,13 @@ def test_notes_carry_seed_new_fraction_and_update_hint(tmp_path):
     ctx.training_policy = {"max_candidates": 3, "max_epochs": 2}
     diag, d = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
     notes = json.loads(diag.notes)
-    assert notes["v"] == "member2-drift-v2"
+    assert notes["v"] == "member2-drift-v3"
     assert notes["model_seed"] == 1
     assert notes["new_fraction"] == pytest.approx(1 / 3, abs=1e-3)
     assert d.last_report["severity"] == "none"
     assert notes["update_hint"]["action"] == "adaptive_update"
-    assert (notes["update_hint"]["max_candidates"], notes["update_hint"]["max_epochs"]) == (1, 1)
+    # no drop but plenty of CPU: the full task search (measured to be at least as good)
+    assert (notes["update_hint"]["max_candidates"], notes["update_hint"]["max_epochs"]) == (3, 2)
     assert len(diag.notes.encode("utf-8")) <= 3900
     # the rule fallback built from these notes is accepted by member 4's seed check
     assert decision_from_diagnosis(diag).params["seed"] == 1
@@ -65,7 +66,8 @@ def test_update_hint_sizes():
                           training_policy={"max_candidates": 2, "max_epochs": 5})
     assert _update_hint("severe", "retrain_full", ctx)["max_candidates"] == 2
     assert _update_hint("mild", "finetune", ctx)["max_epochs"] == 5
-    assert _update_hint("none", "finetune", ctx)["max_epochs"] == 1
+    assert _update_hint("none", "finetune", ctx)["max_epochs"] == 5
+    assert _update_hint("none", "finetune", ctx, cpu_share_left=0.3)["max_epochs"] == 1
     assert _update_hint("none", "no_update", ctx)["action"] == "no_update"
     assert _update_hint("severe", "retrain_full", SimpleNamespace(supported_actions=("finetune",))) is None
     assert _update_hint("severe", "retrain_full", SimpleNamespace()) is None
@@ -77,8 +79,10 @@ def test_compare_choose_policies():
     assert compare.choose("always_adaptive", "C", None, {})[0] == "adaptive_update"
     assert compare.choose("always_finetune", "A", None, {})[1]["epochs"] == 20
     assert compare.choose("m2_adaptive", "C", diag, {"severity": "severe"})[0] == "adaptive_update"
-    light = compare.choose("m2_adaptive", "C", diag, {"severity": "none"})
+    light = compare.choose("m2_adaptive_light", "C", diag, {"severity": "none"})
     assert light[0] == "adaptive_update" and light[1]["max_candidates"] == 1
+    idle = compare.choose("m2_adaptive", "C", diag, {"severity": "none"})
+    assert idle[0] == "adaptive_update" and idle[1]["max_candidates"] == 3
     quiet = compare.choose("m2_adaptive", "C", SimpleNamespace(recommendation="no_update"), {"severity": "none"})
     assert quiet[0] == "no_update"
 

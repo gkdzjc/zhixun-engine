@@ -72,7 +72,8 @@ TASK = {
     "A": {"task_type": "classification", "metric": "macro_f1", "direction": "maximize", "finetune_epochs": 20},
     "C": {"task_type": "regression", "metric": "rmse", "direction": "minimize", "finetune_epochs": 15},
 }
-ALL_POLICIES = ("static", "always_adaptive", "always_finetune", "m2_adaptive", "m2_adaptive_noidle", "m2_rules")
+ALL_POLICIES = ("static", "always_adaptive", "always_finetune", "m2_adaptive", "m2_adaptive_light",
+                "m2_adaptive_noidle", "m2_rules")
 
 
 # ----------------------------------------------------------------------------- streams
@@ -217,7 +218,8 @@ def choose(policy, task, diagnosis, report, idle=True):
     if severity in ("mild", "severe"):
         return "adaptive_update", adaptive_params(task), severity
     if severity == "none" and diagnosis is not None and diagnosis.recommendation in ("finetune", "retrain_full"):
-        return "adaptive_update", adaptive_params(task, light=True), "light"
+        light = policy == "m2_adaptive_light" or not drift_module.IDLE_FULL_SEARCH
+        return "adaptive_update", adaptive_params(task, light=light), "light" if light else "idle-full"
     return "no_update", {}, severity or "unknown"
 
 

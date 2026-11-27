@@ -117,13 +117,17 @@ def build_stream(task: str, seed: int, workdir: Path, raw_dir: Path | None = Non
 def scripted_reply(messages: list[dict]) -> dict:
     """What a reasonable model would answer if it simply followed member 2's ``update_hint``."""
     try:
-        evidence = json.loads(messages[-1]["content"])
+        evidence = json.loads(next(m["content"] for m in messages if m.get("role") == "user"))
     except (KeyError, IndexError, TypeError, ValueError):
         evidence = {}
     notes = evidence.get("diagnosis") or {}
     allowed = set(evidence.get("allowed_actions") or ["no_update"])
     hint = notes.get("update_hint") or {}
     seed = notes.get("model_seed") if type(notes.get("model_seed")) is int else 42
+    rollback = notes.get("rollback_hint") or {}
+    if evidence.get("recommendation") == "rollback" and rollback.get("target_artifact_id") and "rollback" in allowed:
+        return {"action": "rollback", "params": {"target_artifact_id": rollback["target_artifact_id"]},
+                "rationale": f"按成员2建议回滚到 {rollback['target_artifact_id']}（脚本模拟，不是真实模型）"}
     if hint.get("action") == "adaptive_update" and "adaptive_update" in allowed:
         return {"action": "adaptive_update",
                 "params": {"max_candidates": int(min(3, max(1, hint.get("max_candidates", 1)))),
