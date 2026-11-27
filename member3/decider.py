@@ -10,7 +10,7 @@ from dataclasses import replace
 from zhixun_harness.contracts import Decision, strict_json_loads
 from zhixun_harness.errors import DecisionError, FatalContractError
 
-PROMPT_VERSION = "member3-decision-v3"
+PROMPT_VERSION = "member3-decision-v4"
 TRAIN_ACTIONS = {"adaptive_update", "finetune", "retrain_full", "retrain_recent"}
 PARAMS = {"epochs", "seed", "learning_rate", "batch_size"}
 ADAPTIVE_PARAMS = {"max_candidates", "max_epochs", "seed"}
@@ -81,6 +81,37 @@ class LLMDecider:
             )
         return targets
 
+    @staticmethod
+    def _valid_update_hint(value) -> dict | None:
+        if not isinstance(value, dict):
+            return None
+        action = value.get("action")
+        if action == "no_update":
+            if set(value) - {"action", "why"}:
+                return None
+            return dict(value)
+        if action != "adaptive_update":
+            return None
+        if not {"max_candidates", "max_epochs"} <= set(value):
+            return None
+        if set(value) - {"action", "max_candidates", "max_epochs", "why"}:
+            return None
+        candidates = value.get("max_candidates")
+        epochs = value.get("max_epochs")
+        if type(candidates) is not int or not 1 <= candidates <= 3:
+            return None
+        if type(epochs) is not int or not 1 <= epochs <= 20:
+            return None
+        if "why" in value and not isinstance(value["why"], str):
+            return None
+        return dict(value)
+
+    @staticmethod
+    def _valid_model_seed(value) -> int | None:
+        if type(value) is int and 0 <= value <= 2**32 - 1:
+            return value
+        return None
+
     def _allowed(self, notes, budget):
         # A trainer explicitly declares its executable actions. Missing trainer = read-only decisions.
         supported = set(getattr(self.context, "supported_actions", ("no_update",)))
@@ -106,6 +137,17 @@ class LLMDecider:
                 summaries.append({k: data[k] for k in (
                     "id", "round_index", "final_action", "configuration", "reason", "summary"
                 ) if k in data})
+        update_hint = self._valid_update_hint(notes.get("update_hint"))
+        model_seed = self._valid_model_seed(notes.get("model_seed"))
+        diagnosis_evidence = dict(notes)
+        if update_hint is None:
+            diagnosis_evidence.pop("update_hint", None)
+        else:
+            diagnosis_evidence["update_hint"] = update_hint
+        if model_seed is None:
+            diagnosis_evidence.pop("model_seed", None)
+        else:
+            diagnosis_evidence["model_seed"] = model_seed
         evidence = {
             "prompt_version": PROMPT_VERSION,
             "task_id": diagnosis.task_id,
@@ -113,7 +155,9 @@ class LLMDecider:
             "drift_type": diagnosis.drift_type,
             "drift_detected": diagnosis.drift_detected,
             "recommendation": diagnosis.recommendation,
-            "diagnosis": notes,            "update_hint": notes.get("update_hint"),            "model_seed": notes.get("model_seed"),
+            "diagnosis": diagnosis_evidence,
+            "update_hint": update_hint,
+            "model_seed": model_seed,
             "remaining_budget": budget.remaining(),
             "history_excerpt": clip_text(json.dumps(summaries, ensure_ascii=False, default=str), 3500),
             "allowed_actions": sorted(allowed),
@@ -195,6 +239,9 @@ class LLMDecider:
                 raise DecisionError("invalid window_ratio")
         cpu = 0.0
         if action in TRAIN_ACTIONS:
+            expected_seed = self._valid_model_seed(notes.get("model_seed"))
+            if expected_seed is not None and params.get("seed") != expected_seed:
+                raise DecisionError("training seed must match parent checkpoint seed")
             # Estimates come from the trainer, not from the LLM or an uncalibrated constant.
             estimator = getattr(self.context, "estimate_training_cost", None)
             if not callable(estimator):

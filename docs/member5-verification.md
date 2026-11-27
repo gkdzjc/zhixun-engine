@@ -76,7 +76,7 @@ SwanLab 0.10.5
 Windows 完整测试结果：
 
 ```text
-186 passed, 1 skipped, 1 deselected
+196 passed, 1 skipped, 1 deselected
 ```
 
 跳过项是 Windows 无符号链接权限；排除项是会向测试进程自身发送 SIGTERM 的用例。
@@ -119,3 +119,7 @@ C 第 1 轮：RMSE 52.8685726 -> 51.8300631，promote，稳健性 robust
 - Live Qwen 失败会写 `failure.json`，避免把半成品误认为成功。
 - Qwen 可选择平台本帧明确提供的历史 artifact；Runner 通过 SDK
   `restore_artifact` 下载并校验文件，再把目标 artifact 提交为回滚结果。
+- 轮次 JSON 在 `finish` 前先写入草稿；收到确认后再回填 `platform_ack` 和
+  SwanLab 状态，避免平台已接受但本地记录缺失。
+- 回滚和证据包只保存可移植目录名或相对路径。
+- `max_training_trials_per_stage` 独立限制自适应搜索内部训练试验数。

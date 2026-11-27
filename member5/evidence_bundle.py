@@ -20,6 +20,13 @@ from .audit import build_summary, load_metric_reports, load_round_records, rende
 BUNDLE_SCHEMA = "member5-evidence-bundle.v1"
 
 
+def _portable_path(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
 def _atomic_write(path: Path, data: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
@@ -54,7 +61,7 @@ def write_evidence_bundle(
         source_records.append(
             {
                 "label": str(label),
-                "path": str(source),
+                "path": _portable_path(source),
                 "record_count": len(rows),
                 "datasets": sorted(
                     {str(row.get("dataset_key")) for row in rows if row.get("dataset_key")}
@@ -75,7 +82,10 @@ def write_evidence_bundle(
                 {
                     "severity": "error",
                     "code": "SOURCE_EMPTY",
-                    "message": f"{label}: no round records found at {source}",
+                    "message": (
+                        f"{label}: no round records found at "
+                        f"{_portable_path(source)}"
+                    ),
                 }
             )
         for row in rows:

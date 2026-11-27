@@ -186,6 +186,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         budget.record_usage(cpu_seconds=used.get("cpu_seconds", 0), tokens=used.get("tokens", 0),
                             label_quota=used.get("label_quota", 0))
         budget.stages = used.get("stages", 0)
+        budget.training_trials = used.get("training_trials", 0)
         deltas = track_rows(state, {"train": bundle, "validation": eval_bundle})
         reference = state.read("reference.json", {})
         if reference.get("checkpoint_sha256") != active.checkpoint_sha256:
@@ -249,7 +250,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
             "checkpoint_path": checkpoint_relative,
             "checkpoint_sha256": restored_sha256,
             "previous_checkpoint_sha256": active.checkpoint_sha256,
-            "restore_dir": str(restored_root),
+            "restore_dir": Path(restored_root).name,
             "predict_argv": list(descriptor.get("predict_argv") or []),
         }
         selected_artifact_id = target_id

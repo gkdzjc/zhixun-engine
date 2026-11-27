@@ -30,3 +30,11 @@ def test_stage_limit():
 def test_negative_limits_are_rejected():
     with pytest.raises(ConfigError):
         BudgetState.from_config({"tokens": -1})
+
+
+def test_training_trial_limit_is_per_stage():
+    budget = BudgetState.from_config({"max_training_trials_per_stage": 1})
+    budget.begin_stage()
+    budget.begin_training_trial()
+    with pytest.raises(BudgetExceeded):
+        budget.begin_training_trial()

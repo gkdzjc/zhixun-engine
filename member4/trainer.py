@@ -281,6 +281,7 @@ class CandidateTrainer:
 
         if _wall_expired(self.context):
             raise BudgetExceeded("wall clock exhausted before training", name="wall_seconds")
+        budget.begin_training_trial()
         train_x, train_y = self._training_data(
             bundle,
             window_ratio=decision.params.get("window_ratio")
@@ -420,6 +421,11 @@ class CandidateTrainer:
             replay_available=replay is not None,
             strategy_stats=self._load_strategy_stats().get(str(bundle.task_id), {}),
         )
+        trial_limit = budget.limits["max_training_trials_per_stage"]
+        if trial_limit is not None and len(plans) > int(trial_limit):
+            raise TrainingError(
+                "adaptive candidate plan count exceeds training trial budget"
+            )
         estimated_cpu = self.estimate_training_cost("adaptive_update", decision.params)
         budget.check_cpu(estimated_cpu)
 
@@ -435,6 +441,7 @@ class CandidateTrainer:
         for plan in plans:
             if _wall_expired(self.context):
                 break
+            budget.begin_training_trial()
             started = time.process_time()
             trial = {
                 "name": plan["name"],

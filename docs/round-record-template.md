@@ -32,9 +32,12 @@
   "artifact_id": "model-old",
   "checkpoint_path": "checkpoint.npz",
   "checkpoint_sha256": "sha256:<restored digest>",
-  "previous_checkpoint_sha256": "sha256:<previous digest>"
+  "previous_checkpoint_sha256": "sha256:<previous digest>",
+  "restore_dir": "rollback-<random>"
 }
 ```
+
+`restore_dir` 只保存工作区内的目录名，不保存开发机绝对路径。
 
 `platform_ack` 示例：
 

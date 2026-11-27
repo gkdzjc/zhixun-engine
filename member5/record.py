@@ -174,6 +174,8 @@ def write_round_record(
     output_root: str | Path | None = None,
     record_id: str | None = None,
     finalize: bool = True,
+    write_index: bool = True,
+    upload_swanlab: bool = True,
 ) -> dict:
     bundle_record = _as_dict(bundle) or {}
     eval_record = _as_dict(eval_bundle) or {}
@@ -268,28 +270,30 @@ def write_round_record(
         # SwanLab are only updated after the platform acknowledges the round.
         return {"path": str(path), "mode": "offline", "status": "local_only"}
 
-    record["swanlab"] = _upload_swanlab(record)
-    record["acceptance"] = acceptance_packet(record)
+    if upload_swanlab:
+        record["swanlab"] = _upload_swanlab(record)
+        record["acceptance"] = acceptance_packet(record)
     _atomic_write(path, record)
-    with (root / "index.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(
-            json.dumps(
-                {
-                    "record_id": record["record_id"],
-                    "run_id": record["run_id"],
-                    "dataset_key": record["dataset_key"],
-                    "round_index": record["round_index"],
-                    "final_action": record["final_action"],
-                    "selected_plan": record["acceptance"]["adaptive"]["selected_plan"],
-                    "acceptance_status": record["acceptance"]["status"],
-                    "error_count": record["acceptance"]["error_count"],
-                    "warning_count": record["acceptance"]["warning_count"],
-                    "path": path.name,
-                    "swanlab_status": record["swanlab"]["status"],
-                },
-                ensure_ascii=False,
-                allow_nan=False,
+    if write_index:
+        with (root / "index.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "record_id": record["record_id"],
+                        "run_id": record["run_id"],
+                        "dataset_key": record["dataset_key"],
+                        "round_index": record["round_index"],
+                        "final_action": record["final_action"],
+                        "selected_plan": record["acceptance"]["adaptive"]["selected_plan"],
+                        "acceptance_status": record["acceptance"]["status"],
+                        "error_count": record["acceptance"]["error_count"],
+                        "warning_count": record["acceptance"]["warning_count"],
+                        "path": path.name,
+                        "swanlab_status": record["swanlab"]["status"],
+                    },
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
+                + "\n"
             )
-            + "\n"
-        )
     return {"path": str(path), **record["swanlab"]}

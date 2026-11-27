@@ -13,8 +13,8 @@
 - 新增 8 个回归测试，其中修改前 7 个失败、1 个通过。
 
 集成成员4的 `adaptive_update` 后，提示词版本升级为
-`member3-decision-v3`，system 文本 SHA-256：
-`049abc119d681857c0ad818a0fc0423c5fbc1b7bc56c5d87d1729e8b672abf22`。
+`member3-decision-v4`，system 文本 SHA-256：
+`93d01444428e02074351ee10bfb5e16e9b26445af92ee7d590fe4ca066d3af6e`。
 测试固定该指纹；有意改变提示词时应同步修改版本和锁定值。动态诊断、预算、历史仍逐轮变化，完整消息保存在审计日志。
 
 ## 验证与限制

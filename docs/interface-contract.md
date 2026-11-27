@@ -85,6 +85,9 @@ Runner 使用 `rnd.restore_artifact()` 下载并校验全部文件，再将该�
 提交为 `finish(selected_artifact_id=...)`。门控拒绝候选时产生的 rollback 仍表示
 “不上线候选并保留父模型”，与主动恢复历史 artifact 是两种不同路径。
 
+预算中 `max_candidates_per_stage` 限制最终提交候选数；
+`max_training_trials_per_stage` 单独限制一次自适应搜索内部实际执行的训练试验数。
+
 `gate` 只能是 `promote`、`keep`、`rollback`。
 
 ## 五、如何接入
