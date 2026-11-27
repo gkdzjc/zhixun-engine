@@ -30,6 +30,24 @@ from .robustness import (
 )
 
 
+# The platform state is capped at 64 files (all datasets, all rounds), so per-round
+# audit files in state keep only the latest one of each kind; the per-round summary
+# lives in round-log.json and the full files in the local records directory.
+STATE_AUDIT_KEEP = 1
+
+
+def _prune_state_audits(folder: Path, prefix: str, keep: int = STATE_AUDIT_KEEP) -> None:
+    try:
+        files = sorted((item for item in Path(folder).glob(prefix + "*.json") if item.is_file()),
+                       key=lambda item: item.stat().st_mtime_ns)
+        for stale in files[:-keep] if keep > 0 else files:
+            stale.unlink()
+    except OSError:
+        pass
+
+
+BOUNDED_METRICS = frozenset({"macro_f1", "accuracy", "balanced_accuracy"})
+
 METRIC_DIRECTIONS = {
     "macro_f1": "maximize",
     "accuracy": "maximize",
@@ -53,6 +71,11 @@ def compare_metrics(
     ``delta`` is expressed as improvement: positive is always better. A tie is
     not promoted, even when ``min_delta`` is zero, because creating a new active
     artifact without measurable gain only adds churn and cost.
+
+    Verdicts: ``promote`` (select the candidate), ``keep`` (not worse but no
+    measurable gain; the parent stays) and ``rollback`` (candidate rejected:
+    worse, invalid or an auxiliary metric regressed; the parent stays).  The
+    round runner records ``rollback`` verdicts as final action ``reject``.
     """
 
     if metric_name not in baseline or metric_name not in candidate:
@@ -74,9 +97,13 @@ def compare_metrics(
         f"{metric_name}: baseline={base_value:.6f}, candidate={candidate_value:.6f}, "
         f"improvement={delta:+.6f}, min_delta={min_delta:.6f}"
     ]
-    if delta <= 0 or delta < min_delta:
-        reasons.append("candidate did not provide the required measurable improvement")
+    if delta < 0:
+        reasons.append("candidate is worse than the active model on the primary metric: rejected")
         return "rollback", float(delta), tuple(reasons)
+    if delta == 0 or delta < min_delta:
+        # Not worse, just not measurably better: the parent stays ("keep").
+        reasons.append("candidate did not provide the required measurable improvement")
+        return "keep", float(delta), tuple(reasons)
 
     for name, value in candidate.items():
         if name == metric_name or name not in baseline:
@@ -90,11 +117,17 @@ def compare_metrics(
             reasons.append(f"auxiliary metric is not finite: {name}")
             return "rollback", float(delta), tuple(reasons)
         regression = before - after if metric_direction == "maximize" else after - before
-        if regression > max_regression:
+        # Bounded scores (F1, accuracy in [0, 1]) use an absolute tolerance; error
+        # metrics such as RMSE/MAE have a task-dependent scale (RUL is in cycles),
+        # so their tolerance is relative to the active model's value.
+        relative = name not in BOUNDED_METRICS
+        measured = regression / max(abs(before), 1e-12) if relative else regression
+        if measured > max_regression:
             reasons.append(
                 f"auxiliary metric regressed beyond tolerance: {name} "
                 f"before={before:.6f}, after={after:.6f}, "
-                f"regression={regression:.6f}, limit={max_regression:.6f}"
+                f"regression={regression:.6f}{' (' + format(measured, '.2%') + ' relative)' if relative else ''}, "
+                f"limit={max_regression:.6f}{' relative' if relative else ''}"
             )
             return "rollback", float(delta), tuple(reasons)
         reasons.append(
@@ -144,6 +177,7 @@ class EvaluationGate:
                 encoding="utf-8",
             )
             os.replace(temporary, path)
+            _prune_state_audits(folder, "robustness-")
         except Exception:
             # Audit evidence must never hide the primary gate decision.
             pass
@@ -163,6 +197,7 @@ class EvaluationGate:
                 encoding="utf-8",
             )
             os.replace(temporary, path)
+            _prune_state_audits(folder, "groups-")
         except Exception:
             pass
 
@@ -209,10 +244,12 @@ class EvaluationGate:
             .replace("\\", "-")
         )
         roots = []
+        state_folder = None
         member_dir = getattr(self.context, "member_dir", None)
         if callable(member_dir):
             try:
-                roots.append(member_dir("evaluation"))
+                state_folder = member_dir("evaluation")
+                roots.append(state_folder)
             except Exception:
                 pass
         record_root = Path(
@@ -237,6 +274,8 @@ class EvaluationGate:
                     encoding="utf-8",
                 )
                 os.replace(temporary, path)
+                if state_folder is not None and root == state_folder:
+                    _prune_state_audits(root, "metrics-")
             except Exception:
                 continue
 

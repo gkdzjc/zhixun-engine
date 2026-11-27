@@ -98,6 +98,7 @@ def test_real_checkpoint_equal_candidate_is_not_promoted(key, folder):
         },
         eval_bundle=validation_bundle,
     )
-    assert result.gate == "rollback"
+    # identical model: not worse, no gain -> the parent stays ("keep")
+    assert result.gate == "keep"
     assert result.baseline_metrics == result.candidate_metrics
     assert result.candidate_metrics

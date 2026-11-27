@@ -107,8 +107,25 @@ python -m member5.offline_acceptance \
   --min-rounds 10 \
   --require-action no_update \
   --require-action promote \
-  --require-action rollback
+  --require-action reject
 ```
+
+`--require-action` 既可以写决策动作（`adaptive_update`、`rollback` …），也可以写最终结果。
+最终结果（`final_action`）的含义：
+
+| 值 | 含义 |
+| --- | --- |
+| `no_update` | 本轮不训练，保留父模型 |
+| `promote` | 候选通过门控并上线 |
+| `keep` | 候选不比父模型差，但没有足够提升；保留父模型（门控 `keep`） |
+| `reject` | 候选更差或辅助指标退化，被拒绝；保留父模型（门控 `rollback`） |
+| `rollback` | 只指恢复一个曾经上线的历史模型（门控在当前验证集上复核过） |
+| `failed` | 流程异常，保留父模型并照常 finish |
+
+注意 `/workspace` 每轮都会被平台清空，`/workspace/records` 只在本地运行时可用。
+平台上的持久证据是：每轮 `finish` 的 `configuration.evidence`，以及状态里的
+`datasets/<slot>/round-log.json`（最近 30 轮的精简记录）和 `lineage.json`（上线过的模型）。
+状态整体有 64 个文件的上限，所以成员 5 写进状态的逐轮审计文件只保留最新一份。
 
 `runtime_status` 检查断网运行本身；`evidence_status` 检查公开 SwanLab 材料。
 平台刚结束时 `evidence_status=pending` 是正常状态。导出 SwanLab 后，再增加

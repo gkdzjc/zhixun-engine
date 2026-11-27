@@ -103,8 +103,27 @@ def test_compare_metrics_does_not_promote_tie():
         direction="maximize",
         min_delta=0.0,
     )
-    assert decision == "rollback"
+    # a tie is not worse: the parent stays as "keep", not a rejection
+    assert decision == "keep"
     assert delta == pytest.approx(0.0)
+
+
+def test_compare_metrics_rejects_a_worse_candidate():
+    decision, delta, _ = compare_metrics(
+        {"macro_f1": 0.70}, {"macro_f1": 0.69}, metric_name="macro_f1", direction="maximize")
+    assert decision == "rollback" and delta < 0
+
+
+def test_error_metric_tolerance_is_relative():
+    # RUL scale: RMSE improves by 2 cycles, MAE worsens by 0.3 cycles (1.5% relative)
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "mae": 20.0}, {"rmse": 38.0, "mae": 20.3},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "promote", reasons
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "mae": 20.0}, {"rmse": 38.0, "mae": 21.0},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "rollback" and "relative" in reasons[-1]
 
 
 def test_evaluation_gate_promotes_with_same_validation_bundle(tmp_path):

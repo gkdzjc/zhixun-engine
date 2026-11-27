@@ -76,7 +76,8 @@ def test_round_runner_promotes_only_after_gate_passes(tmp_path, monkeypatch):
     )
     assert result["evaluation"].gate == "promote"
     assert result["final_action"] == "promote"
-    assert result["selected_artifact_id"] == "model-2"
+    # the test host names a candidate after its round, like the platform's unique ids
+    assert result["selected_artifact_id"] == "model-1"
     records = list((tmp_path / "work" / "records").glob("*.json"))
     assert len(records) == 1
 
@@ -88,7 +89,8 @@ def test_round_runner_retains_parent_when_gate_rejects(tmp_path, monkeypatch):
         {"macro_f1": 0.70, "accuracy": 0.88},
     )
     assert result["evaluation"].gate == "rollback"
-    assert result["final_action"] == "rollback"
+    # gate rejection keeps the parent; "rollback" as final action means restoring history
+    assert result["final_action"] == "reject"
     assert result["selected_artifact_id"] == "parent-1"
     records = list((tmp_path / "work" / "records").glob("*.json"))
     assert len(records) == 1

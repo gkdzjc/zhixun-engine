@@ -235,10 +235,11 @@ def audit_record(record: Mapping) -> list[Finding]:
             add("error", "PARENT_HASH_MISMATCH", "candidate is not bound to the active parent")
         if not candidate.get("checkpoint_sha256"):
             add("error", "CANDIDATE_HASH_MISSING", "candidate checkpoint hash is missing")
+    record_final = str(record.get("final_action") or "")
     if action == "rollback":
         if not rollback:
             add("error", "ROLLBACK_EVIDENCE_MISSING", "rollback restoration evidence is missing")
-        else:
+        elif record_final == "rollback":
             if rollback.get("artifact_id") != record.get("selected_artifact_id"):
                 add(
                     "error",
@@ -251,22 +252,42 @@ def audit_record(record: Mapping) -> list[Finding]:
                     "ROLLBACK_HASH_MISSING",
                     "restored checkpoint hash is missing",
                 )
+            if rollback.get("selected") is False:
+                add("error", "ROLLBACK_NOT_SELECTED", "rollback evidence says the target was not selected")
+            if rollback.get("bypass"):
+                add("warning", "ROLLBACK_GATE_BYPASSED", "trial run selected a rollback without a measured gain")
+        elif rollback.get("selected"):
+            add("error", "ROLLBACK_SELECTION_MISMATCH", "rollback was selected but the final action is not rollback")
+    competed = bool(rollback.get("selected")) and rollback.get("compared_with") in {"candidate", "parent"} \
+        and action != "rollback"
+    if record_final == "rollback" and action != "rollback" and gate != "rollback" and not competed:
+        add("error", "FINAL_ACTION_MISMATCH", "final action rollback without a rollback decision")
+    if competed:
+        if rollback.get("artifact_id") != record.get("selected_artifact_id"):
+            add("error", "ROLLBACK_ARTIFACT_MISMATCH", "selected artifact does not match the rollback target")
+        if rollback.get("gate") != "promote":
+            add("error", "ROLLBACK_NOT_BETTER", "rollback selected without beating the candidate")
     if evaluation:
         if not _list(evaluation.get("reasons")):
             add("error", "GATE_REASON_MISSING", "promotion decision has no explanation")
         final_action = str(record.get("final_action") or "")
-        if gate == "promote" and final_action != "promote":
+        if gate == "promote" and final_action != "promote" and not competed:
             add("error", "FINAL_ACTION_MISMATCH", "promoted gate did not select the candidate")
         if gate in {"rollback", "keep"} and final_action == "promote":
             add("error", "FINAL_ACTION_MISMATCH", "rejected candidate was marked promoted")
+        if gate == "rollback" and final_action not in {"reject", "rollback"}:
+            # "rollback" is accepted for records written before the label split.
+            add("error", "FINAL_ACTION_MISMATCH", "gate rejection must be recorded as reject")
+        if gate == "keep" and final_action not in {"keep"}:
+            add("error", "FINAL_ACTION_MISMATCH", "candidate without enough gain must be recorded as keep")
 
     final_action = str(record.get("final_action") or "")
     selected_artifact = str(record.get("selected_artifact_id") or "")
     parent_artifact = str(active.get("stage_id") or "")
     if (
         parent_artifact
-        and final_action in {"no_update", "keep", "rollback"}
-        and action != "rollback"
+        and (final_action in {"no_update", "keep", "reject", "failed"}
+             or (final_action == "rollback" and action != "rollback" and not competed))
     ):
         if selected_artifact != parent_artifact:
             add(

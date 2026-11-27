@@ -53,12 +53,17 @@ def _atomic_write(path: Path, data: dict):
     temporary.replace(path)
 
 
+_NO_COMMIT = {"unknown", "none", "null", "-"}
+
+
 def resolve_git_commit() -> str | None:
     """Resolve the code commit without requiring Git inside the contest image."""
 
     for name in ("ZHIXUN_GIT_COMMIT", "GIT_COMMIT", "SOURCE_VERSION"):
         value = os.environ.get(name)
-        if isinstance(value, str) and value.strip():
+        # The Dockerfile default is "unknown" when the image was built without
+        # --build-arg GIT_COMMIT; that is a missing commit, not a commit id.
+        if isinstance(value, str) and value.strip() and value.strip().lower() not in _NO_COMMIT:
             return value.strip()
     for candidate in (
         Path("/app/GIT_COMMIT"),
@@ -69,7 +74,7 @@ def resolve_git_commit() -> str | None:
             value = candidate.read_text(encoding="utf-8").strip()
         except OSError:
             continue
-        if value:
+        if value and value.lower() not in _NO_COMMIT:
             return value
     try:
         completed = subprocess.run(
