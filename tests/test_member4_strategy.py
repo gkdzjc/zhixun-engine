@@ -68,7 +68,7 @@ def test_candidate_portfolio_uses_bounded_idle_search():
     assert [item["name"] for item in plans] == ["input-refit-selected"]
     assert plans[0]["input_refit"] is True
     assert POLICIES["C"]["idle_max_candidates"] == 1
-    assert POLICIES["C"]["idle_max_epochs"] == 2
+    assert POLICIES["C"]["idle_max_epochs"] == 8
 
 
 def test_qwen_evidence_removes_duplicate_audit_fields():

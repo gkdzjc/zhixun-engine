@@ -77,7 +77,7 @@ POLICIES = {
         "probe_max_candidates": 1,
         "probe_max_epochs": 1,
         "idle_max_candidates": 1,
-        "idle_max_epochs": 2,
+        "idle_max_epochs": 8,
         "guidance": (
             "优先全量数据续训，并只用当前训练集重新拟合输入标准化统计量，最多8个epoch；"
             "RMSE没有改善或没有新数据时选择no_update。"
