@@ -10,7 +10,7 @@ from dataclasses import replace
 from zhixun_harness.contracts import Decision, strict_json_loads
 from zhixun_harness.errors import DecisionError, FatalContractError
 
-PROMPT_VERSION = "member3-decision-v3"
+PROMPT_VERSION = "member3-decision-v4"
 TRAIN_ACTIONS = {"adaptive_update", "finetune", "retrain_full", "retrain_recent"}
 PARAMS = {"epochs", "seed", "learning_rate", "batch_size"}
 ADAPTIVE_PARAMS = {"max_candidates", "max_epochs", "seed"}
@@ -81,6 +81,37 @@ class LLMDecider:
             )
         return targets
 
+    @staticmethod
+    def _valid_update_hint(value) -> dict | None:
+        if not isinstance(value, dict):
+            return None
+        action = value.get("action")
+        if action == "no_update":
+            if set(value) - {"action", "why"}:
+                return None
+            return dict(value)
+        if action != "adaptive_update":
+            return None
+        if not {"max_candidates", "max_epochs"} <= set(value):
+            return None
+        if set(value) - {"action", "max_candidates", "max_epochs", "why"}:
+            return None
+        candidates = value.get("max_candidates")
+        epochs = value.get("max_epochs")
+        if type(candidates) is not int or not 1 <= candidates <= 3:
+            return None
+        if type(epochs) is not int or not 1 <= epochs <= 20:
+            return None
+        if "why" in value and not isinstance(value["why"], str):
+            return None
+        return dict(value)
+
+    @staticmethod
+    def _valid_model_seed(value) -> int | None:
+        if type(value) is int and 0 <= value <= 2**32 - 1:
+            return value
+        return None
+
     def _allowed(self, notes, budget):
         # A trainer explicitly declares its executable actions. Missing trainer = read-only decisions.
         supported = set(getattr(self.context, "supported_actions", ("no_update",)))
@@ -106,6 +137,17 @@ class LLMDecider:
                 summaries.append({k: data[k] for k in (
                     "id", "round_index", "final_action", "configuration", "reason", "summary"
                 ) if k in data})
+        update_hint = self._valid_update_hint(notes.get("update_hint"))
+        model_seed = self._valid_model_seed(notes.get("model_seed"))
+        diagnosis_evidence = dict(notes)
+        if update_hint is None:
+            diagnosis_evidence.pop("update_hint", None)
+        else:
+            diagnosis_evidence["update_hint"] = update_hint
+        if model_seed is None:
+            diagnosis_evidence.pop("model_seed", None)
+        else:
+            diagnosis_evidence["model_seed"] = model_seed
         evidence = {
             "prompt_version": PROMPT_VERSION,
             "task_id": diagnosis.task_id,
@@ -113,7 +155,9 @@ class LLMDecider:
             "drift_type": diagnosis.drift_type,
             "drift_detected": diagnosis.drift_detected,
             "recommendation": diagnosis.recommendation,
-            "diagnosis": notes,
+            "diagnosis": diagnosis_evidence,
+            "update_hint": update_hint,
+            "model_seed": model_seed,
             "remaining_budget": budget.remaining(),
             "history_excerpt": clip_text(json.dumps(summaries, ensure_ascii=False, default=str), 3500),
             "allowed_actions": sorted(allowed),
@@ -134,12 +178,12 @@ class LLMDecider:
             "恰好包含 action、params、rationale；禁止代码、工具调用或其他字段。"
             "只能选择 allowed_actions 中的动作。no_update 的 params 必须为空。"
             "adaptive_update表示由训练器在预算内比较少量候选并逐epoch选择最佳checkpoint，"
-            "其params必须恰好包含max_candidates、max_epochs和seed；有明确性能退化时优先考虑它。"
+            "其params必须恰好包含max_candidates、max_epochs和seed；seed 使用 notes.model_seed（缺失时用 42）；有明确性能退化时优先考虑它。"
             "普通训练动作必须提供epochs和seed，可选learning_rate、batch_size；"
             "retrain_recent还必须提供window_ratio。"
             "F1 越高越好，RMSE 越低越好。不要只根据漂移分数或 PSI 高就训练。"
-            "训练集参考成绩偏乐观；缺失信息不代表严重漂移。建议和 epochs_hint 仅供参考。"
-            "考虑历史收益、失败尝试与预算，无退化时应解释轻量更新是否值得。"
+            "训练集参考成绩偏乐观；缺失信息不代表严重漂移。notes.update_hint 是本轮 adaptive_update 搜索规模的首选默认提示：明显退化时优先采用成员4任务对应的默认规模；没有下降且预算充足时，若提示为 1 个候选、1 个 epoch，通常做这次轻量更新；提示为 no_update、为空或无效时，不要编造搜索规模。epochs_hint 是普通训练轮数提示，不等于 adaptive_update 的 max_epochs。"
+            "优先沿用 update_hint 的搜索规模，并结合近期历史、失败尝试与剩余预算作判断；有充分证据说明轻量更新无益时才拒绝。"
             "retrain_full 也必须从当前父检查点续训，不是重新初始化。"
             "只有当历史 artifact 明确存在且当前模型发生明显退化时，才可选择 rollback；"
             "rollback 的 params 必须恰好包含 target_artifact_id 或 target_checkpoint_sha256 之一。"
@@ -195,6 +239,9 @@ class LLMDecider:
                 raise DecisionError("invalid window_ratio")
         cpu = 0.0
         if action in TRAIN_ACTIONS:
+            expected_seed = self._valid_model_seed(notes.get("model_seed"))
+            if expected_seed is not None and params.get("seed") != expected_seed:
+                raise DecisionError("training seed must match parent checkpoint seed")
             # Estimates come from the trainer, not from the LLM or an uncalibrated constant.
             estimator = getattr(self.context, "estimate_training_cost", None)
             if not callable(estimator):

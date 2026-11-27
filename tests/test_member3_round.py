@@ -166,10 +166,10 @@ def test_model_decision_reaches_real_cpu_training_adapter(tmp_path, monkeypatch)
 
     trainer = TestTrainer()
     pipeline.parts.update(train_candidate=trainer, evaluate_and_commit=TestGate())
-    rnd, writer = round_object(1, decision={"action": "finetune", "params": {"epochs": 1, "seed": 1},
-                                          "rationale": "先续训一轮后交给门控"})
+    rnd, writer = round_object(1, decision={"action": "finetune", "params": {"epochs": 1, "seed": 42},
+                                      "rationale": "先续训一轮后交给门控"})
     result = run_round(rnd, pipeline=pipeline, config=config)
-    assert trainer.received.params == {"epochs": 1, "seed": 1}
+    assert trainer.received.params == {"epochs": 1, "seed": 42}
     assert trainer.new_epochs == trainer.old_epochs + 1
     assert result["candidate"] is not None
     assert result["final_action"] == "keep"

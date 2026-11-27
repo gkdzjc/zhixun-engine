@@ -8,6 +8,8 @@ outputs/
 swanlog/
 artifacts/
 records/
+cpu-*-20261110-v1/
+checkpoint.npz
 .pytest_cache/
 *.egg-info/
 build/

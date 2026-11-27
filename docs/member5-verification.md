@@ -76,7 +76,7 @@ SwanLab 0.10.5
 Windows 完整测试结果：
 
 ```text
-187 passed, 1 skipped, 1 deselected
+196 passed, 1 skipped, 1 deselected
 ```
 
 跳过项是 Windows 无符号链接权限；排除项是会向测试进程自身发送 SIGTERM 的用例。
