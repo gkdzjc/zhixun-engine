@@ -1,5 +1,6 @@
 """Writable, dataset-scoped state shared across harness rounds."""
 from dataclasses import dataclass, field
+import base64
 from pathlib import Path
 import hashlib
 import json
@@ -9,6 +10,9 @@ import numpy as np
 
 # Keep enough time to upload the state/candidate and receive the platform ack.
 DEFAULT_WALL_RESERVE_SECONDS = 30.0
+ROW_STATE_SCHEMA = "row-bloom-v1"
+ROW_BLOOM_BITS = 1 << 24
+ROW_BLOOM_HASHES = 4
 
 
 class RoundState:
@@ -41,6 +45,58 @@ class RowDelta:
     previous_count: int
 
 
+def _new_bloom() -> bytearray:
+    return bytearray((ROW_BLOOM_BITS + 7) // 8)
+
+
+def _bloom_positions(digest: bytes):
+    for index in range(ROW_BLOOM_HASHES):
+        start = index * 8
+        value = int.from_bytes(digest[start:start + 8], "big")
+        yield value % ROW_BLOOM_BITS
+
+
+def _bloom_contains(bits: bytearray, digest: bytes) -> bool:
+    return all(bits[position >> 3] & (1 << (position & 7)) for position in _bloom_positions(digest))
+
+
+def _bloom_add(bits: bytearray, digest: bytes):
+    for position in _bloom_positions(digest):
+        bits[position >> 3] |= 1 << (position & 7)
+
+
+def _bloom_from_entry(entry) -> tuple[bytearray, int]:
+    if isinstance(entry, dict) and entry.get("schema_version") == ROW_STATE_SCHEMA:
+        try:
+            bits = bytearray(base64.b64decode(entry["bits"], validate=True))
+        except (KeyError, TypeError, ValueError):
+            return _new_bloom(), 0
+        if len(bits) != (ROW_BLOOM_BITS + 7) // 8:
+            return _new_bloom(), 0
+        try:
+            count = max(0, int(entry.get("count", 0)))
+        except (TypeError, ValueError):
+            count = 0
+        return bits, count
+    bits = _new_bloom()
+    values = entry if isinstance(entry, list) else []
+    for value in values:
+        if isinstance(value, str):
+            try:
+                _bloom_add(bits, bytes.fromhex(value))
+            except ValueError:
+                continue
+    return bits, len(values)
+
+
+def _bloom_entry(bits: bytearray, count: int) -> dict:
+    return {
+        "schema_version": ROW_STATE_SCHEMA,
+        "bits": base64.b64encode(bits).decode("ascii"),
+        "count": int(count),
+    }
+
+
 def track_rows(state, bundles):
     """Track authorized sample ids AND content. Changed content counts as new.
 
@@ -48,19 +104,33 @@ def track_rows(state, bundles):
     State is scoped by dataset by the caller. No attempt to infer hidden labels.
     """
     previous = state.read("rows.json", {})
+    if not isinstance(previous, dict):
+        previous = {}
+    persisted = {"schema_version": ROW_STATE_SCHEMA}
     result = {}
     for split, bundle in bundles.items():
         if bundle is None:
             continue
-        seen = set(previous.get(split, []))
-        keys = []
+        bloom, count = _bloom_from_entry(previous.get(split))
+        new_mask = []
         for i, row in enumerate(bundle.features):
             target = None if bundle.targets is None else np.asarray(bundle.targets[i]).tolist()
             data = [bundle.ids[i], np.asarray(row).tolist(), target]
-            keys.append(hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest())
-        result[split] = RowDelta(np.array([k not in seen for k in keys], dtype=bool), "id+content", len(seen))
-        previous[split] = sorted(seen | set(keys))
-    state.write("rows.json", previous)
+            digest = hashlib.sha256(
+                json.dumps(data, sort_keys=True, allow_nan=False).encode("utf-8")
+            ).digest()
+            is_new = not _bloom_contains(bloom, digest)
+            new_mask.append(is_new)
+            if is_new:
+                _bloom_add(bloom, digest)
+                count += 1
+        result[split] = RowDelta(
+            np.asarray(new_mask, dtype=bool),
+            "id+content-bloom",
+            count,
+        )
+        persisted[split] = _bloom_entry(bloom, count)
+    state.write("rows.json", persisted)
     return result
 
 

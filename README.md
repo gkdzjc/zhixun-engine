@@ -24,11 +24,14 @@
 | 成员 3：模型决策 | 已完成 | 平台真实 Qwen 调用已验证；严格解析和校验动作与参数 |
 | 成员 4：工业模型训练 | 已完成并优化 | champion–challenger、早停、近期/全量候选和父检查点续训 |
 | 成员 5：评测与门控 | 已完成 | 当前/候选模型对比、NASA 辅助门控、轮次审计记录 |
-| 本地验证 | 已通过 | `278 passed, 9 skipped`（镜像测试 9 项另跑） |
+| 本地验证 | 已通过 | `280 passed, 10 skipped`（镜像测试 10 项另跑） |
 | Linux/amd64 镜像 | 本地已构建 | SDK 1.0.5；通过 A/B/C 预测、训练轮、非 root、离线只读和 SIGTERM 验收 |
 | 平台试运行 | 已完成（策略修改前 v3） | A/B/C 各 10 轮，平台记录完整；该结果不是正式成绩 |
 | 最新策略平台试运行 | 待进行 | 1.0.5 + champion–challenger 版本尚未提交平台 |
 | 平台正式评测 | 待进行 | 最新版本完成试运行后再消耗正式评测次数 |
+
+工程稳定性修复（数据准备快速路径、Bloom 行状态、SwanLab 镜像依赖）见
+[`docs/engineering-fixes-1127.md`](docs/engineering-fixes-1127.md)。
 
 系统镜像默认使用 `configs/harness.full.json`，运行时链路为：
 
@@ -404,7 +407,8 @@ trio login
 ```
 
 API Key 只能保存在平台密钥栏或本地环境变量中，禁止提交、截图或发送给他人。
-镜像中的轮次记录默认离线；设置 `SWANLAB_MODE=online` 才会尝试上传 SwanLab。
+镜像已经包含 SwanLab；轮次记录默认离线，设置 `SWANLAB_MODE=online` 并提供
+`SWANLAB_API_KEY` 才会尝试上传 SwanLab。
 
 ## 团队协作
 

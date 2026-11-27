@@ -7,7 +7,7 @@ name = "zhixun-harness"
 version = "0.1.0"
 description = "Member 1 control plane for the Zhixun industrial model self-evolution contest"
 requires-python = ">=3.10"
-dependencies = ["numpy==1.26.4"]
+dependencies = ["numpy==1.26.4", "swanlab==0.10.5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

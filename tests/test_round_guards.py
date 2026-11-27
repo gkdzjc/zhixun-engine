@@ -341,4 +341,17 @@ def test_state_budget_prunes_only_audit_files(tmp_path):
     assert all((slot / name).is_file() for name in keep)
     assert all("members/evaluation/" in item for item in removed)
     # the newest audits survive
-    assert (slot / "members" / "evaluation" / "metrics-069.json").is_file()
+    assert (slot / "members/evaluation/metrics-069.json").is_file()
+
+
+def test_state_budget_enforces_byte_limit(tmp_path):
+    from zhixun_harness.round_runner import enforce_state_budget
+
+    slot = tmp_path / "datasets" / "x" / "members" / "evaluation"
+    slot.mkdir(parents=True)
+    (tmp_path / "datasets" / "x" / "rows.json").write_bytes(b"x" * 10)
+    for index in range(3):
+        (slot / f"metrics-{index}.json").write_bytes(b"x" * 100)
+    removed = enforce_state_budget(tmp_path, limit=99, byte_limit=150)
+    assert removed
+    assert sum(item.stat().st_size for item in tmp_path.rglob("*") if item.is_file()) <= 150

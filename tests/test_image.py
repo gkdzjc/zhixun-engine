@@ -46,6 +46,23 @@ def test_describe_offline_read_only_non_root():
     assert data["protocol"] == "contest.harness.workspace.v2" and data["sdk_version"] == "1.0.5"
 
 
+def test_swanlab_runtime_is_installed_in_image():
+    out = docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--read-only",
+        "--entrypoint",
+        "python3",
+        IMAGE,
+        "-c",
+        "import swanlab; print('ok')",
+        check=True,
+    ).stdout.strip()
+    assert out == "ok"
+
+
 @pytest.mark.parametrize("key", ["A", "B", "C"])
 def test_predict_with_each_official_checkpoint(key):
     package = PACKAGES[key]
