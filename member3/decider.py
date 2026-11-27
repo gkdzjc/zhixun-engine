@@ -390,10 +390,12 @@ class LLMDecider:
                     if _outcome_unknown(gateway):
                         raise DecisionError("model retry outcome unknown") from exc
                     break
-                self.last_record = {**audit, "status": "call_failed",
-                                    "error_type": type(exc).__name__, "reserved_tokens": reserved}
+                detail = " ".join(str(exc).split())[:300]
+                self.last_record = {**audit, "status": "call_failed", "error_type": type(exc).__name__,
+                                    "error": detail, "reserved_tokens": reserved}
                 self._save_record()
-                raise DecisionError("model call failed; no valid decision receipt") from exc
+                raise DecisionError("model call failed; no valid decision receipt "
+                                    f"({type(exc).__name__}: {detail})") from exc
             response = receipt.response if isinstance(receipt.response, dict) else {}
             usage = response.get("usage", {})
             actual = usage.get("total_tokens") if isinstance(usage, dict) else None
