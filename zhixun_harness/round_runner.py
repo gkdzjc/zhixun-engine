@@ -22,6 +22,8 @@ from .round_state import RoundState, RoundContext, track_rows
 from .contracts import ActiveModel, now_utc
 from .errors import ConfigError, StageDataError, DecisionError
 from .fakes import RoundModelGateway
+from .hashing import file_sha256
+from .official import import_baselines
 from .sources import WorkspaceV2Source
 from member5.record import write_round_record
 
@@ -59,6 +61,41 @@ def _save_state(rnd, payload: dict, state_root=None):
         encoding="utf-8",
     )
     rnd.save_state(state)
+
+
+def _select_rollback_target(rnd, active, decision) -> tuple[str, dict]:
+    targets = list(getattr(rnd, "artifacts", []) or [])
+    requested_id = decision.params.get("target_artifact_id")
+    requested_sha = decision.params.get("target_checkpoint_sha256")
+    matches = []
+    for receipt in targets:
+        if not isinstance(receipt, dict):
+            continue
+        artifact_id = receipt.get("artifact_id")
+        if artifact_id == active.stage_id:
+            continue
+        descriptor = receipt.get("artifact")
+        manifest = receipt.get("files")
+        if not isinstance(artifact_id, str) or not isinstance(descriptor, dict) or not isinstance(manifest, list):
+            continue
+        checkpoint_paths = descriptor.get("checkpoint_paths")
+        if not isinstance(checkpoint_paths, list) or not checkpoint_paths:
+            continue
+        id_match = requested_id is None or artifact_id == requested_id
+        checkpoint_set = set(checkpoint_paths)
+        sha_match = requested_sha is None or any(
+            isinstance(item, dict)
+            and item.get("path") in checkpoint_set
+            and item.get("sha256") == requested_sha
+            for item in manifest
+        )
+        if id_match and sha_match:
+            matches.append((artifact_id, receipt))
+    if len(matches) != 1:
+        raise DecisionError(
+            "rollback target must identify exactly one historical artifact from this round"
+        )
+    return matches[0]
 
 
 def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None = None) -> dict:
@@ -107,7 +144,8 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         gate.update(metric_name=source.metric_name, direction=source.metric_direction)
         context = RoundContext(str(rnd.dataset_key), int(rnd.round_index), state, active,
                                parent_dir=checkpoint_path.parent, eval_bundle=eval_bundle,
-                               history=history_records, checkpoint_path=checkpoint_path,
+                               history=history_records, artifacts=list(rnd.artifacts),
+                               checkpoint_path=checkpoint_path,
                                reference=reference, new_rows=deltas["train"],
                                new_validation_rows=deltas.get("validation"), gateway=gateway, gate=gate)
         pipeline.bind_round(context)
@@ -121,15 +159,44 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         budget.record_usage(cpu_seconds=time.process_time() - cpu_started)
         cpu_started = time.process_time()
     decision = pipeline.decide(diagnosis, history_records, budget)
-    if context is not None and decision.action == "rollback":
-        raise DecisionError("rollback restoration is not implemented; cannot claim rollback")
 
     candidate = None
     evaluation = None
+    rollback = None
     selected_artifact_id = str(rnd.parent.artifact_id)
     final_action = decision.action
 
-    if decision.action not in ("no_update", "rollback"):
+    if decision.action == "rollback":
+        target_id, receipt = _select_rollback_target(rnd, active, decision)
+        descriptor = receipt["artifact"]
+        checkpoint_relative = descriptor["checkpoint_paths"][0]
+        restore_dir = _work_dir() / f"rollback-{uuid.uuid4().hex[:12]}"
+        restored_root = rnd.restore_artifact(target_id, restore_dir)
+        restored_path = Path(restored_root) / checkpoint_relative
+        restored_sha256 = file_sha256(restored_path)
+        restored_model = import_baselines().model.Model.load(restored_path)
+        if restored_model.meta.get("task") != bundle.task_type:
+            raise DecisionError("rollback artifact task does not match this round")
+        if len(restored_model.meta.get("paths") or []) != bundle.feature_count:
+            raise DecisionError("rollback artifact feature schema does not match this round")
+        if bundle.task_type == "classification" and list(bundle.classes) != list(
+            restored_model.meta.get("classes") or []
+        ):
+            raise DecisionError("rollback artifact classes do not match this round")
+        requested_sha = decision.params.get("target_checkpoint_sha256")
+        if requested_sha is not None and restored_sha256 != requested_sha:
+            raise DecisionError("restored checkpoint digest does not match rollback target")
+        rollback = {
+            "artifact_id": target_id,
+            "checkpoint_path": checkpoint_relative,
+            "checkpoint_sha256": restored_sha256,
+            "previous_checkpoint_sha256": active.checkpoint_sha256,
+            "restore_dir": str(restored_root),
+            "predict_argv": list(descriptor.get("predict_argv") or []),
+        }
+        selected_artifact_id = target_id
+        final_action = "rollback"
+    elif decision.action != "no_update":
         budget.begin_candidate()
         candidate = pipeline.train_candidate(bundle, decision, active, budget)
         if candidate is None:
@@ -168,6 +235,12 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         if final_action == "promote":
             ref = {"checkpoint_sha256": candidate.checkpoint_sha256,
                    "at_activation": dict(evaluation.candidate_metrics)}
+        elif rollback is not None:
+            ref = {
+                "checkpoint_sha256": rollback["checkpoint_sha256"],
+                "rollback_artifact_id": rollback["artifact_id"],
+                "rolled_back_from": rollback["previous_checkpoint_sha256"],
+            }
         else:
             ref.update(checkpoint_sha256=active.checkpoint_sha256, last_round=current)
         context.state.write("reference.json", ref)
@@ -180,6 +253,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         "candidate_id": candidate.candidate_id if candidate else None,
         "evaluation_id": evaluation.evaluation_id if evaluation else None,
         "selected_artifact_id": selected_artifact_id,
+        "rollback": rollback,
     }, state_root=state_root)
 
     reason = decision.rationale
@@ -215,6 +289,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
             "ack_id": ack.get("ack_id"),
             "source": "rnd.finish",
         },
+        rollback=rollback,
     )
     return {
         "final_action": final_action,
@@ -223,6 +298,7 @@ def run_round(rnd, pipeline=None, evaluator=None, config: HarnessConfig | None =
         "decision": decision,
         "candidate": candidate,
         "evaluation": evaluation,
+        "rollback": rollback,
         "record": record,
     }
 

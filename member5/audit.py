@@ -157,6 +157,23 @@ def audit_record(record: Mapping) -> list[Finding]:
     if not record.get("record_id") or not record.get("run_id"):
         add("error", "IDENTITY_MISSING", "record_id and run_id are required")
 
+    provenance = _mapping(record.get("provenance"))
+    provenance_kind = str(provenance.get("kind") or "legacy")
+    if provenance_kind == "local-simulated":
+        add(
+            "pending",
+            "LOCAL_SIMULATION",
+            "local simulated decisions cannot be published as contest evidence",
+            scope="evidence",
+        )
+    elif provenance_kind == "local-live-qwen":
+        add(
+            "pending",
+            "NON_PLATFORM_LIVE_QWEN",
+            "real local Qwen evidence is not an official platform round",
+            scope="evidence",
+        )
+
     call_ids = _list(record.get("model_call_ids"))
     if not call_ids or any(not isinstance(item, str) or not item.strip() for item in call_ids):
         add("error", "MODEL_CALL_MISSING", "a real non-empty model call_id is required")
@@ -204,6 +221,7 @@ def audit_record(record: Mapping) -> list[Finding]:
     action = str(decision.get("action") or "")
     candidate = _mapping(record.get("candidate"))
     evaluation = _mapping(record.get("evaluation"))
+    rollback = _mapping(record.get("rollback"))
     gate = evaluation.get("gate")
     active = _mapping(record.get("active_before"))
     expected_parent = active.get("checkpoint_sha256")
@@ -217,6 +235,22 @@ def audit_record(record: Mapping) -> list[Finding]:
             add("error", "PARENT_HASH_MISMATCH", "candidate is not bound to the active parent")
         if not candidate.get("checkpoint_sha256"):
             add("error", "CANDIDATE_HASH_MISSING", "candidate checkpoint hash is missing")
+    if action == "rollback":
+        if not rollback:
+            add("error", "ROLLBACK_EVIDENCE_MISSING", "rollback restoration evidence is missing")
+        else:
+            if rollback.get("artifact_id") != record.get("selected_artifact_id"):
+                add(
+                    "error",
+                    "ROLLBACK_ARTIFACT_MISMATCH",
+                    "selected artifact does not match the rollback target",
+                )
+            if not rollback.get("checkpoint_sha256"):
+                add(
+                    "error",
+                    "ROLLBACK_HASH_MISSING",
+                    "restored checkpoint hash is missing",
+                )
     if evaluation:
         if not _list(evaluation.get("reasons")):
             add("error", "GATE_REASON_MISSING", "promotion decision has no explanation")
@@ -229,7 +263,11 @@ def audit_record(record: Mapping) -> list[Finding]:
     final_action = str(record.get("final_action") or "")
     selected_artifact = str(record.get("selected_artifact_id") or "")
     parent_artifact = str(active.get("stage_id") or "")
-    if parent_artifact and final_action in {"no_update", "keep", "rollback"}:
+    if (
+        parent_artifact
+        and final_action in {"no_update", "keep", "rollback"}
+        and action != "rollback"
+    ):
         if selected_artifact != parent_artifact:
             add(
                 "error",
@@ -301,6 +339,7 @@ def audit_record(record: Mapping) -> list[Finding]:
             )
 
     swanlab = _mapping(record.get("swanlab"))
+    provenance = _mapping(record.get("provenance"))
     if swanlab.get("mode") != "online":
         add(
             "pending",
@@ -385,6 +424,7 @@ def summarize_record(record: Mapping) -> dict:
         "candidate_metric": candidate_value,
         "baseline_metrics": baseline_metrics,
         "candidate_metrics": candidate_metrics,
+        "rollback": _mapping(record.get("rollback")) or None,
         "delta": _float_or_none(evaluation.get("delta")),
         "parent_checkpoint_sha256": active.get("checkpoint_sha256"),
         "candidate_checkpoint_sha256": candidate.get("checkpoint_sha256"),
@@ -392,6 +432,7 @@ def summarize_record(record: Mapping) -> dict:
         "model_call_ids": _list(record.get("model_call_ids")),
         "history_ids": _list(record.get("history_ids")),
         "platform_ack": _mapping(record.get("platform_ack")) or None,
+        "provenance": _mapping(record.get("provenance")) or {"kind": "legacy"},
         "selected_artifact_id": record.get("selected_artifact_id"),
         "model_call_count": len(_list(record.get("model_call_ids"))),
         "history_count": len(_list(record.get("history_ids"))),
@@ -591,6 +632,8 @@ def render_markdown(rows: list[dict], metric_reports: list[dict] | None = None) 
         "tokens",
         "label_quota",
         "selected_artifact_id",
+        "rollback",
+        "provenance",
         "runtime_status",
         "evidence_status",
         "acceptance_status",
@@ -696,6 +739,8 @@ def write_acceptance_report(
         "history_ids",
         "platform_ack",
         "selected_artifact_id",
+        "rollback",
+        "provenance",
         "model_call_count",
         "history_count",
         "selected_plan",

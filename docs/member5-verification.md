@@ -61,30 +61,26 @@ Macro-F1 从 0.7140 提升到 0.7257，候选被采纳。该结果来自本地 C
 成员 2–4 的新分支现已加入团队集成基线；自适应试验的真实运行数据仍需等
 平台试运行完成后填入。
 
-Linux 最终验收环境：
+当前 Python 3.12 验收环境：
 
 ```text
-Ubuntu 24.04
-Python 3.12.3
+Windows 11
+Python 3.12.10
 pytest 9.2.0
-commit 6306aae188db7c624a46fa894090a138deb8a9b7
+NumPy 1.26.4
+PyTRIO 0.2.10
+contest_harness 1.0.4
+SwanLab 0.10.5
 ```
 
-Linux 完整测试结果：
+Windows 完整测试结果：
 
 ```text
-124 passed, 0 skipped
+186 passed, 1 skipped, 1 deselected
 ```
 
-最终离线验收在 Docker `--network none`、只读根文件系统和只读项目挂载下运行：
-
-```text
-124 passed in 25.06s
-```
-
-其中 `tests/test_sources.py::test_symlink_in_stage_is_rejected` 已在 Linux
-真实执行并通过。Windows 当前账户无法创建符号链接，因此 Windows 本地运行会出现
-1 项环境性跳过；最终测试结果以 Linux VM 的 `119 passed` 为准。
+跳过项是 Windows 无符号链接权限；排除项是会向测试进程自身发送 SIGTERM 的用例。
+这两项已在 Ubuntu 24.04 + Docker `--network none` 中分别单独执行并通过。
 
 该结果证明代码、A/B/C 检查点和符号链接负例在当前提交上通过，不代表真实平台
 轮次已经通过。
@@ -96,4 +92,30 @@ Linux 完整测试结果：
 - 轮次记录新增 `platform_ack`；缺失时运行状态为 `pending`。
 - `member5.offline_acceptance` 默认允许公开证据待导出，使用
   `--strict-evidence` 才把它升级为最终材料失败。
-- 完整测试已在 Docker `--network none` 下通过，成员 5 验收工具本身不依赖网络。
+- 新增 `scripts/run_local_harness_e2e.py`：无网络运行脚本化决策、真实成员 4
+  候选和真实成员 5 门控。
+- 轮次记录新增 `provenance.kind`；`local-simulated` 和 `local-live-qwen`
+  不会被当成官方平台证据，本地模拟记录禁止导出 SwanLab。
+
+本地 A/C 各 10 轮试跑结果：
+
+```text
+record_count: 20
+runtime_status: pass
+evidence_status: pending
+failures: []
+A 第 1 轮：Macro-F1 0.7140297 -> 0.7256954，promote，稳健性 robust
+C 第 1 轮：RMSE 52.8685726 -> 51.8300631，promote，稳健性 robust
+后续轮次：no_update，父检查点保持不变
+```
+
+本地模拟记录不会被 SwanLab 导出器发布。
+
+新增多证据合并与 SwanLab 回填工具：
+
+- `member5.evidence_bundle`：检查提交号、来源类型、重复记录并生成 A/B/C 总表。
+- `member5.swanlab_reconcile`：将公开 SwanLab URL 回填到本地轮次 JSON。
+- PyTRIO HTTP 错误现在保存响应正文和 `retry-after`。
+- Live Qwen 失败会写 `failure.json`，避免把半成品误认为成功。
+- Qwen 可选择平台本帧明确提供的历史 artifact；Runner 通过 SDK
+  `restore_artifact` 下载并校验文件，再把目标 artifact 提交为回滚结果。

@@ -101,6 +101,28 @@
         "source": {"type": ["string", "null"]}
       }
     },
+    "provenance": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["contest", "local-simulated", "local-live-qwen", "legacy"]
+        },
+        "model": {"type": ["string", "null"]},
+        "host": {"type": ["string", "null"]}
+      }
+    },
+    "rollback": {
+      "type": ["object", "null"],
+      "properties": {
+        "artifact_id": {"type": "string"},
+        "checkpoint_path": {"type": "string"},
+        "checkpoint_sha256": {"type": "string"},
+        "previous_checkpoint_sha256": {"type": "string"},
+        "restore_dir": {"type": "string"},
+        "predict_argv": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "swanlab": {
       "type": "object",
       "required": ["mode", "status"],

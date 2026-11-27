@@ -20,6 +20,17 @@ from .audit import acceptance_packet
 RECORD_SCHEMA = "round-record.v1"
 
 
+def resolve_provenance(value: dict | None = None) -> dict:
+    """Record where a round came from so simulations cannot become final evidence."""
+
+    result = dict(value or {})
+    environment = os.environ.get("ZHIXUN_RUN_PROVENANCE", "").strip()
+    if environment:
+        result.setdefault("kind", environment)
+    result.setdefault("kind", "contest")
+    return result
+
+
 def _as_dict(value):
     if value is None:
         return None
@@ -158,6 +169,8 @@ def write_round_record(
     history_ids: list[str],
     model_call_ids: list[str],
     platform_ack: dict | None = None,
+    provenance: dict | None = None,
+    rollback: dict | None = None,
     output_root: str | Path | None = None,
 ) -> dict:
     bundle_record = _as_dict(bundle) or {}
@@ -231,6 +244,8 @@ def write_round_record(
         "history_ids": list(history_ids),
         "model_call_ids": list(model_call_ids),
         "platform_ack": _as_dict(platform_ack),
+        "provenance": resolve_provenance(provenance),
+        "rollback": _as_dict(rollback),
         "swanlab": {"mode": "offline", "status": "local_only"},
     }
     record["acceptance"] = acceptance_packet(record)

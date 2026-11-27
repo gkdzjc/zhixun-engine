@@ -52,7 +52,7 @@ def test_prompt_fingerprint_and_diagnosis_are_saved(tmp_path, diagnosis):
     record = decider.last_record
     assert record['prompt_version'] == PROMPT_VERSION
     assert record['prompt_sha256'] == hashlib.sha256(record['messages'][0]['content'].encode('utf-8')).hexdigest()
-    assert record['prompt_sha256'] == 'f786e7e99de84a6fae0d8ab2e9d3a5a15d7e696427acfbd59b7c20b9a3127f3b'
+    assert record['prompt_sha256'] == '93d01444428e02074351ee10bfb5e16e9b26445af92ee7d590fe4ca066d3af6e'
     assert record['diagnosis_id'] == diagnosis.diagnosis_id
 
 

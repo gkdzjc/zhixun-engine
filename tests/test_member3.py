@@ -40,12 +40,14 @@ def diagnosis():
                      "retrain_full", (), notes=json.dumps(notes))
 
 
-def setup_decider(tmp_path, gateway=None, actions=("no_update", "adaptive_update", "finetune", "retrain_full", "retrain_recent"), cost=2):
+def setup_decider(tmp_path, gateway=None, actions=("no_update", "adaptive_update", "finetune", "retrain_full", "retrain_recent"), cost=2, artifacts=None):
     state = RoundState(tmp_path)
     decider = LLMDecider()
     decider.bind_round(SimpleNamespace(gateway=gateway or Gateway(), supported_actions=actions,
                                        estimate_training_cost=lambda action, params: cost,
-                                       training_policy={"B": {"max_epochs": 3}}, member_dir=state.member_dir))
+                                       training_policy={"B": {"max_epochs": 3}}, member_dir=state.member_dir,
+                                       artifacts=list(artifacts or []),
+                                       active=SimpleNamespace(stage_id="parent-1")))
     budget = BudgetState.from_config({"tokens": 50000, "cpu_seconds": 100})
     return decider, budget
 
@@ -98,6 +100,26 @@ def test_adaptive_update_is_valid_and_uses_trainer_cost(tmp_path, diagnosis):
     assert result.estimated_cost["cpu_seconds"] == 2.0
     prompt = decider.last_record["messages"][1]["content"]
     assert "training_policy" in prompt
+
+
+def test_rollback_uses_only_a_listed_historical_artifact(tmp_path, diagnosis):
+    artifact = {
+        "artifact_id": "model-old",
+        "artifact": {"checkpoint_paths": ["checkpoint.npz"], "code_paths": [], "predict_argv": []},
+        "files": [{"path": "checkpoint.npz", "sha256": "sha256:" + "1" * 64, "size_bytes": 10}],
+    }
+    reply = json.dumps({
+        "action": "rollback",
+        "params": {"target_artifact_id": "model-old"},
+        "rationale": "当前模型明显退化，恢复到已验证历史版本。",
+    })
+    decider, budget = setup_decider(tmp_path, Gateway(reply), artifacts=[artifact])
+    result = decider.decide(diagnosis, [], budget)
+    assert result.action == "rollback"
+    assert result.params == {"target_artifact_id": "model-old"}
+    prompt = decider.last_record["messages"][1]["content"]
+    assert "rollback_targets" in prompt
+    assert "model-old" in prompt
 
 
 @pytest.mark.parametrize("mode", ["no_trainer", "unknown", "bad_notes", "no_cpu", "cost_too_high", "missing_estimate"])

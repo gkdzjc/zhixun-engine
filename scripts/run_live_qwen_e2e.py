@@ -171,13 +171,42 @@ def main(argv=None) -> int:
         "max_output_tokens": args.max_tokens,
     }
 
-    summaries = [
-        run_dataset(dataset, args.rounds, output, gateway_args)
-        for dataset in args.datasets
-    ]
+    previous_provenance = os.environ.get("ZHIXUN_RUN_PROVENANCE")
+    os.environ["ZHIXUN_RUN_PROVENANCE"] = "local-live-qwen"
+    try:
+        summaries = [
+            run_dataset(dataset, args.rounds, output, gateway_args)
+            for dataset in args.datasets
+        ]
+    except Exception as exc:
+        failure = {
+            "kind": "local-live-qwen",
+            "official": False,
+            "status": "failed",
+            "model": args.model,
+            "output": str(output),
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:2000],
+        }
+        failure_path = output / "failure.json"
+        failure_path.write_text(
+            json.dumps(failure, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(json.dumps(
+            {"status": "failed", "failure": str(failure_path), "error": str(exc)[:1000]},
+            ensure_ascii=False,
+        ))
+        return 2
+    finally:
+        if previous_provenance is None:
+            os.environ.pop("ZHIXUN_RUN_PROVENANCE", None)
+        else:
+            os.environ["ZHIXUN_RUN_PROVENANCE"] = previous_provenance
     summary_path = output / "summary.json"
     summary_path.write_text(
-        json.dumps({"model": args.model, "output": str(output), "datasets": summaries},
+        json.dumps({"kind": "local-live-qwen", "official": False, "model": args.model,
+                    "output": str(output), "datasets": summaries},
                    ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
     )
