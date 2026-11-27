@@ -14,7 +14,7 @@
 
 ## 当前系统现状
 
-更新时间：2026-11-22。
+更新时间：2026-11-27（全员问题修复，见 `docs/全员问题修复-1127.md`）。
 
 | 部分 | 当前状态 | 说明 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@
 | 成员 3：模型决策 | 代码已完成 | 解析并严格校验 Qwen 动作与参数；平台真实调用尚待试运行 |
 | 成员 4：工业模型训练 | 已完成 | 从平台父检查点续训，支持微调和近期窗口重训 |
 | 成员 5：评测与门控 | 已完成 | 当前/候选模型对比、上线或保留、轮次审计记录 |
-| 本地验证 | 已通过 | `216 passed` |
+| 本地验证 | 已通过 | `253 passed, 9 skipped`（镜像测试 9 项另跑） |
 | Linux/amd64 镜像 | 本地已构建 | WSL 内构建并通过 describe/predict/离线只读/SIGTERM 验收；平台导入待试运行 |
 | 平台正式评测 | 待进行 | 尚未执行真实 Qwen 调用、10 轮闭环和隐藏集评测 |
 
@@ -39,8 +39,13 @@
 → member4 在预算内比较通用候选并逐 epoch 选优
    （全量/近期/可选历史回放）
 → member5 候选评测与上线门控
+→（成员 2 给出 rollback_hint 时）曾上线的模型与本轮候选在验证集上比较
 → submit_candidate / save_state / finish
 ```
+
+任何一步出现可恢复的异常时，`round_runner` 保留父模型、保证有一次模型调用并照常
+`finish`（`final_action = failed`）；只有 SDK 的协议级错误（RPC 结果未知、流中断、
+本轮已结束）和父检查点校验失败会直接抛出。调试时可设 `ZHIXUN_STRICT_ROUND=1` 关闭兜底。
 
 本地 A 包集成轮已经跑通真实诊断、真实工业模型训练和真实验证门控：
 
@@ -320,7 +325,7 @@ python -m pytest -q
 当前基线应为：
 
 ```text
-216 passed
+253 passed, 9 skipped
 ```
 
 只运行全系统接口和 A 包真实训练链路：
@@ -601,10 +606,14 @@ swanlab.finish()
 在一台有 Docker 的 Linux 或 WSL2 机器上：
 
 ```bash
-docker build --platform linux/amd64 -t zhixun-harness:0.1.0 .
-docker run --rm zhixun-harness:0.1.0 describe
+bash scripts/build_image.sh zhixun-harness:0.1.0      # 把当前提交号写进镜像（--build-arg GIT_COMMIT）
+bash scripts/verify_image.sh zhixun-harness:0.1.0     # 5 步验收，第 5 步跑 tests/test_image.py
 docker save -o zhixun-harness-0.1.0.tar zhixun-harness:0.1.0
 ```
+
+试运行镜像（第 3 轮强制验证一次回滚路径）用
+`HARNESS_CONFIG=/app/configs/harness.trial.json bash scripts/build_image.sh zhixun-harness:trial`，
+试运行要看的项目见 `docs/平台试运行清单.md`。
 
 镜像应使用非 root 用户运行，只依赖镜像内文件；不要把本地 `.env`、API Key、
 官方数据或训练产物打进镜像。上传文件必须是 `docker save` 生成的单个未压缩
