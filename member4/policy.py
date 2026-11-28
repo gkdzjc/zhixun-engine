@@ -74,7 +74,7 @@ POLICIES = {
         "window_ratio": 0.2,
         "early_stop_min_epochs": 2,
         "early_stop_patience": 3,
-        # C now uses the same bounded exploration policy as the other tasks:
+        # C uses bounded exploration with a shorter post-failure cooldown:
         # one candidate for one epoch, with the validation gate deciding whether
         # it can replace the champion.
         "probe_interval": 4,
@@ -82,13 +82,13 @@ POLICIES = {
         "probe_max_candidates": 1,
         "probe_max_epochs": 1,
         "probe_failure_limit": 2,
-        "probe_cooldown_rounds": 8,
+        "probe_cooldown_rounds": 3,
         "idle_max_candidates": 1,
         "idle_max_epochs": 8,
         "guidance": (
             "优先全量数据续训，并只用当前训练集重新拟合输入标准化统计量，最多8个epoch；"
             "RMSE没有改善或没有新数据时默认no_update；稳定4轮后允许一次"
-            "1候选1epoch探测，连续2次未提升后冷却8轮，仍由验证门控决定上线。"
+            "1候选1epoch探测，连续2次未提升后冷却3轮，仍须通过RMSE、MAE和NASA验证门控。"
         ),
     },
 }
