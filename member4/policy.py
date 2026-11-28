@@ -41,7 +41,10 @@ POLICIES = {
             "优先使用全局尾部近期数据；比较结构化剪枝（24→8个隐藏单元，从父模型"
             "迁移保留权重）与1/3/5个epoch的长短候选，并审计最差轴承（验证集上"
             "绝对RMSE最大的轴承）。低学习率、低RUL加权、历史回放与全量短续训"
-            "作为备选；无退化或只有极少新数据时选择no_update。"
+            "作为备选。无退化时，只要 update_hint 给出 adaptive_update（包括 1 候选"
+            "×1 epoch 的轻量搜索和连续稳定后的定期探测），就执行该搜索，由验证"
+            "门控拒绝退化候选；只有连续两次同类尝试被拒、预算不足或提示为"
+            "no_update 时才选择 no_update。"
         ),
     },
     "C": {
@@ -62,8 +65,9 @@ POLICIES = {
             "优先比较全局尾部近期数据最多8个epoch（逐epoch选优）、结构化剪枝"
             "（32→24个隐藏单元，从父模型迁移保留权重，最多4个epoch）、全量最多8个"
             "epoch，以及低学习率/低 RUL 加权/回放候选；C 的候选可以用当前训练集"
-            "重新拟合输入标准化统计量。同时审计最差unit的绝对RMSE。RMSE没有改善"
-            "时选择no_update。"
+            "重新拟合输入标准化统计量。同时审计最差unit的绝对RMSE。无退化但"
+            "update_hint 给出轻量搜索时执行该搜索，RMSE 没有改善再由门控拒绝；"
+            "只有提示为 no_update 或连续同类尝试被拒时才选择 no_update。"
         ),
     },
 }
@@ -330,9 +334,23 @@ def candidate_plans(
 
     # A round with only a little new data should not trigger the full 3xN
     # portfolio: put a cheap, parent-anchored, replay-mixed candidate first.
+    light_search = max_candidates == 1 and max_epochs == 1
     if key in ("B", "C") and 0.0 < new_fraction < 0.05:
         window = 0.3 if key == "B" else 0.2
         plans.insert(0, _light_plan(window, replay_available))
+    elif key == "B" and light_search:
+        # Idle probe after a stable streak.  Measured from the pruned 8-unit
+        # parent: the last 10% of rows with one default-lr epoch improves RMSE
+        # 461.75 -> 458.56 and the worst batch 689.85 -> 672.68, while the 30%
+        # anchored light plan regresses -0.55.  So the B probe targets the
+        # low-RUL tail directly.
+        plans.insert(0, {
+            "name": "probe-recent",
+            "action": "retrain_recent",
+            "window_ratio": 0.1,
+            "window_mode": "global",
+            "max_epochs": 1,
+        })
 
     # Every B/C candidate is judged by mean improvement minus a penalty when
     # its worst absolute group regresses; A keeps the plain metric.

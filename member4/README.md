@@ -79,6 +79,7 @@ B 的最差组/最差批次选择分数；分组和批次指标只记录、不�
 | 特征增强 | 训练行 jitter/scale，输入 schema 不变 |
 | ID 分组回退 | 平台没有 `meta` 时从 id 解析 bearing/unit/batch，用于组审计/验证 |
 | 小新数据 light | `<0.5%` no_update；`0.5%–5%` 1×1 + replay/anchor；`>5%` 或退化才完整搜索 |
+| 稳定轮探测 | 连续 3 轮 no_update 后，member2 给出一次 1×1 探测。B 的探测用最近 10% 尾部 1 epoch（实测 461.75→458.56，最差批次 689.85→672.68）；C 保留自己的 recent-selected 1 epoch |
 
 训练状态目录还会保存：
 

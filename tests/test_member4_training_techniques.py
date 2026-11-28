@@ -143,6 +143,19 @@ def test_small_new_data_plan_is_light():
     assert plans[0]["anchor_lambda"] > 0
 
 
+def test_b_idle_probe_targets_the_recent_tail():
+    plans = candidate_plans("B", max_candidates=1, max_epochs=1, new_fraction=0.0)
+    assert plans[0]["name"] == "probe-recent"
+    assert plans[0]["window_ratio"] == 0.1
+    assert plans[0]["max_epochs"] == 1
+
+
+def test_c_single_candidate_probe_keeps_recent_selected():
+    plans = candidate_plans("C", max_candidates=1, max_epochs=1, new_fraction=0.0)
+    assert plans[0]["name"] == "recent-selected"
+    assert plans[0]["max_epochs"] == 1
+
+
 def test_large_new_data_plan_keeps_full_portfolio():
     plans = candidate_plans("B", max_candidates=2, max_epochs=5, new_fraction=0.2)
     assert plans[0]["window_mode"] == "global"

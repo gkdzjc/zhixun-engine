@@ -228,9 +228,14 @@ class DriftDiagnoser:
         no_new_rows = mask is not None and len(mask) == len(x) and not mask.any()
         new_fraction = (float(mask.mean()) if split == "old_vs_new_train"
                         else 0.0 if no_new_rows else None)
+        stable_streak = _stable_streak(getattr(ctx, "round_log", []))
+        probe_due = bool(
+            no_new_rows and PROBE_INTERVAL > 0 and stable_streak >= PROBE_INTERVAL - 1
+        )
         recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left,
                                                       no_new_rows=no_new_rows,
-                                                      new_fraction=new_fraction)
+                                                      new_fraction=new_fraction,
+                                                      probe_due=probe_due)
         rollback_hint = self._rollback_hint(metric, task, model, current, x_val, y_val, n_classes)
         if rollback_hint is not None:
             # Measured on the UCI / C-MAPSS streams: replacing training by a rollback lost
@@ -335,10 +340,16 @@ class DriftDiagnoser:
 
     @staticmethod
     def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None, no_new_rows=False,
-                   new_fraction=None):
+                   new_fraction=None, probe_due=False):
         if "cpu_seconds" in exhausted:
             return "no_update", 0, "CPU 预算已用完，保持当前模型"
         if severity == "none" and no_new_rows:
+            if probe_due:
+                # Stable for several rounds: one bounded probe keeps looking for a
+                # better checkpoint; the validation gate rejects regressions.
+                return "finetune", EPOCHS_HINT["light"], (
+                    "连续稳定多轮，执行一次 1 候选×1epoch 的低成本探测（门控把关）"
+                )
             # nothing new to learn: retraining on the same rows only re-rolls validation noise
             return "no_update", 0, "本轮没有新的训练数据，成绩也没有下降，不训练"
         if (severity == "none" and new_fraction is not None
@@ -554,6 +565,22 @@ LIGHT_SEARCH = {"max_candidates": 1, "max_epochs": 1}
 # for a measurable drop or a larger new batch.
 SMALL_NEW_FRACTION = 0.005
 FULL_SEARCH_FRACTION = 0.05
+# After this many trailing no_update rounds without new data, ask for one bounded
+# probe so rounds 2..N do not blindly reuse the round-1 checkpoint.
+PROBE_INTERVAL = 4
+
+
+def _stable_streak(round_log) -> int:
+    streak = 0
+    for item in reversed(list(round_log or [])):
+        if not isinstance(item, dict):
+            break
+        if item.get("action") != "no_update" or item.get("final_action") not in (
+            "no_update", "keep", "reject"
+        ):
+            break
+        streak += 1
+    return streak
 
 
 def _update_hint(severity, recommendation, ctx, cpu_share_left=None, new_fraction=None):
