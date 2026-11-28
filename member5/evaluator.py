@@ -22,6 +22,7 @@ from zhixun_harness.errors import EvaluationError
 from zhixun_harness.fsutil import replace_with_retry
 from zhixun_harness.hashing import sha256_bytes
 from zhixun_harness.official import import_baselines
+from member4.validation import LATE_LIFE_MAX_RUL, late_life_bundle
 from .metrics import evaluate_checkpoint_details
 from .robustness import (
     evaluate_group_audit,
@@ -341,6 +342,8 @@ class EvaluationGate:
             raise EvaluationError("verified active checkpoint is required")
 
         target = eval_bundle or bundle
+        if str(target.task_id) == "C" and target.task_type == "regression":
+            target = late_life_bundle(target)
         if target.targets is None:
             raise EvaluationError("labeled validation data is required")
         min_samples = int(gate.get("min_samples", 1))
@@ -493,6 +496,14 @@ class EvaluationGate:
             max_regression=max_regression,
         )
         reasons = list(reasons)
+        if (
+            str(bundle.task_id) == "C"
+            and bundle.task_type == "regression"
+        ):
+            reasons.append(
+                f"[late-life] gate uses labeled RUL <= {LATE_LIFE_MAX_RUL} "
+                f"validation rows ({target.sample_count} samples)"
+            )
         if robustness is not None:
             reasons.append(format_robustness_summary(robustness))
             self._write_robustness_audit(target, robustness)

@@ -18,6 +18,7 @@ import json
 from collections.abc import Iterable, Mapping
 
 POLICY_VERSION = "member4-champion-challenger-v4"
+C_LATE_LIFE_POLICY_VERSION = "member4-late-life-champion-challenger-v5"
 _STABLE_FINALS = frozenset({"no_update", "keep", "reject"})
 _NO_PROMOTION_FINALS = frozenset({"keep", "reject"})
 

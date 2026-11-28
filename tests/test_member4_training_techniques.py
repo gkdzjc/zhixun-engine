@@ -95,14 +95,15 @@ def test_b_portfolio_keeps_the_platform_tested_core_and_pruning_optional():
     assert "pruned-recent" in [plan["name"] for plan in promoted]
 
 
-def test_c_portfolio_puts_condition_normalized_full_data_first():
+def test_c_portfolio_puts_condition_normalized_late_life_first():
     plans = candidate_plans("C", max_candidates=3, max_epochs=2)
     assert [plan["name"] for plan in plans] == [
-        "condition-full-selected",
+        "condition-late-life-selected",
         "full-selected",
         "pruned-recent",
     ]
     assert plans[0]["condition_norm"] is True
+    assert plans[0]["max_training_rul"] == 200
     assert plans[1]["input_refit"] is True
 
 
@@ -176,9 +177,9 @@ def test_b_idle_probe_targets_the_recent_tail():
     assert plans[0]["max_epochs"] == 1
 
 
-def test_c_single_candidate_probe_uses_condition_normalized_full_data():
+def test_c_single_candidate_probe_uses_condition_normalized_late_life():
     plans = candidate_plans("C", max_candidates=1, max_epochs=1, new_fraction=0.0)
-    assert plans[0]["name"] == "condition-full-selected"
+    assert plans[0]["name"] == "condition-late-life-selected"
     assert plans[0]["condition_norm"] is True
     assert plans[0]["max_epochs"] == 1
 

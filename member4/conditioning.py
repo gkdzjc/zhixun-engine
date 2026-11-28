@@ -50,9 +50,16 @@ def fit_condition_normalizer(
     *,
     clusters: int = 8,
     seed: int = 42,
+    sensor_clip: float = 0.0,
 ) -> dict:
     """Fit settings clustering and per-condition sensor statistics."""
 
+    if (
+        isinstance(sensor_clip, bool)
+        or not isinstance(sensor_clip, (int, float))
+        or sensor_clip < 0
+    ):
+        raise ValueError("sensor_clip must be a non-negative number")
     x = np.asarray(features, dtype=np.float64)
     if x.ndim != 2 or x.shape[1] != FEATURE_COUNT:
         raise ValueError("C condition normalization requires 24 input features")
@@ -86,6 +93,7 @@ def fit_condition_normalizer(
         "centers": centers.tolist(),
         "sensor_mean": sensor_mean.tolist(),
         "sensor_scale": sensor_scale.tolist(),
+        "sensor_clip": float(sensor_clip),
     }
 
 
@@ -119,6 +127,13 @@ def model_inputs(model, features: np.ndarray) -> np.ndarray:
     transformed[:, :SETTINGS_START] = (
         x[:, :SETTINGS_START] - sensor_mean[labels]
     ) / sensor_scale[labels]
+    sensor_clip = float(normalizer.get("sensor_clip", 0.0))
+    if sensor_clip > 0:
+        transformed[:, :SETTINGS_START] = np.clip(
+            transformed[:, :SETTINGS_START],
+            -sensor_clip,
+            sensor_clip,
+        )
 
     # Model.predict/model.fit normalize by subtracting mean and dividing by scale.
     # This inverse mapping makes that unchanged parent state consume ``transformed``.

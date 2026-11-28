@@ -15,7 +15,13 @@ import numpy as np
 from member4 import conditioning
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
-from member4.strategy import POLICY_VERSION, should_stop_epoch, stable_round_streak
+from member4.strategy import (
+    C_LATE_LIFE_POLICY_VERSION,
+    POLICY_VERSION,
+    should_stop_epoch,
+    stable_round_streak,
+)
+from member4.validation import LATE_LIFE_MAX_RUL, late_life_bundle
 from zhixun_harness.contracts import CandidateModel, now_utc
 from zhixun_harness.errors import BudgetExceeded, TrainingError
 from zhixun_harness.hashing import sha256_bytes
@@ -462,17 +468,23 @@ class CandidateTrainer:
             and getattr(self.context, "round_index", None) == 1
         ):
             hints["max_candidates"] = 1
-            hints["max_epochs"] = 4
+            hints["max_epochs"] = 20
             hints["idle_max_candidates"] = 1
-            hints["idle_max_epochs"] = 4
+            hints["idle_max_epochs"] = 20
             hints["first_round_condition_normalization"] = True
             hints["guidance"] = (
-                "第1轮只比较1个全量数据候选：使用当前样本settings识别工况，"
-                "按训练集分工况标准化21个传感器，再继续训练原32-hidden检查点，"
-                "最多4个epoch；不得使用发动机编号、循环号、历史窗口或验证集统计量。"
+                "第1轮只比较1个末期候选：从官方父检查点继续训练公开训练集"
+                "RUL≤200的行；使用当前样本settings识别6个工况，按训练集"
+                "分工况标准化21个传感器并裁剪到±2.5，学习率0.012，最多20个"
+                "epoch。候选和门控都看RUL≤200的验证切片；不得使用发动机编号、"
+                "循环号、历史窗口、隐藏集或完整生命周期权重来替代该口径。"
             )
         hints["stable_rounds"] = stable_round_streak(getattr(self.context, "round_log", []) or [])
-        hints["policy_version"] = POLICY_VERSION
+        hints["policy_version"] = (
+            C_LATE_LIFE_POLICY_VERSION
+            if str(dataset_key) == "C"
+            else POLICY_VERSION
+        )
         return hints
 
     def _adaptive_search_limits(self, params):
@@ -482,9 +494,9 @@ class CandidateTrainer:
             getattr(self.context, "dataset_key", "") == "C"
             and getattr(self.context, "round_index", None) == 1
         ):
-            # The condition-normalized full-data candidate needs four epochs to
-            # cross the measured 10% public-validation threshold.
-            return 1, min(4, max_epochs)
+            # Formal C scoring is on the final truncated observation.  The first
+            # probe is one bounded late-life search instead of a healthy-life CV.
+            return 1, min(20, max_epochs)
         return max_candidates, max_epochs
 
     def estimate_training_cost(self, action, params):
@@ -806,6 +818,11 @@ class CandidateTrainer:
             raise TrainingError("adaptive_update requires a labeled validation bundle")
         if validation.task_id != bundle.task_id or validation.task_type != bundle.task_type:
             raise TrainingError("validation bundle does not match the training task")
+        if str(validation.task_id) == "C" and validation.task_type == "regression":
+            validation = late_life_bundle(
+                validation,
+                max_rul=LATE_LIFE_MAX_RUL,
+            )
         gate = getattr(self.context, "gate", {}) or {}
         metric_name = str(gate.get("metric_name") or (
             "macro_f1" if bundle.task_type == "classification" else "rmse"
@@ -925,6 +942,9 @@ class CandidateTrainer:
                             np.asarray(train_x, dtype=np.float64),
                             clusters=int(plan.get("condition_clusters", 8)),
                             seed=int(model.meta["seed"]),
+                            sensor_clip=float(
+                                plan.get("condition_sensor_clip", 0.0)
+                            ),
                         )
                     )
                     train_x = conditioning.model_inputs(model, train_x)
@@ -932,6 +952,21 @@ class CandidateTrainer:
                     trial["condition_clusters"] = int(
                         plan.get("condition_clusters", 8)
                     )
+                    trial["condition_sensor_clip"] = float(
+                        plan.get("condition_sensor_clip", 0.0)
+                    )
+                if plan.get("max_training_rul") is not None:
+                    max_training_rul = int(plan["max_training_rul"])
+                    selected = train_y <= max_training_rul
+                    if not np.any(selected):
+                        raise TrainingError(
+                            "training horizon removed every row"
+                        )
+                    train_x = np.asarray(train_x)[selected]
+                    train_y = np.asarray(train_y)[selected]
+                    if train_groups is not None:
+                        train_groups = np.asarray(train_groups)[selected]
+                    trial["max_training_rul"] = max_training_rul
                 if plan.get("input_refit"):
                     # Member4's C plan refits the input scaler on the current
                     # training projection; validation/hidden rows are never used.

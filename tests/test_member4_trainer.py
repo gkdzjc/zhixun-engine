@@ -392,7 +392,16 @@ def test_policy_hints_are_task_specific():
     trainer = CandidateTrainer()
     assert trainer.policy_hints("A")["metric_name"] == "macro_f1"
     assert trainer.policy_hints("B")["window_ratio"] == 0.3
-    assert trainer.policy_hints("C")["max_epochs"] == 8
+    assert trainer.policy_hints("C")["max_epochs"] == 20
+    assert (
+        trainer.policy_hints("A")["policy_version"]
+        == trainer.policy_hints("B")["policy_version"]
+        == "member4-champion-challenger-v4"
+    )
+    assert (
+        trainer.policy_hints("C")["policy_version"]
+        == "member4-late-life-champion-challenger-v5"
+    )
 
 
 def test_c_adaptive_candidate_uses_condition_normalization():
@@ -412,8 +421,12 @@ def test_c_adaptive_candidate_uses_condition_normalization():
         path = Path(directory) / "checkpoint.npz"
         path.write_bytes(candidate.checkpoint_bytes)
         continued = import_baselines().model.Model.load(path)
-    assert candidate.config["selected_plan"]["name"] == "condition-full-selected"
+    assert (
+        candidate.config["selected_plan"]["name"]
+        == "condition-late-life-selected"
+    )
     assert candidate.config["selected_plan"]["condition_norm"] is True
+    assert candidate.config["selected_plan"]["max_training_rul"] == 200
     assert "condition_normalizer" in continued.meta
 
 

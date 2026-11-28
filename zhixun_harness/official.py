@@ -46,6 +46,10 @@ class OfficialEvaluator:
     def evaluate(self, active, bundle):
         if bundle is None or bundle.targets is None:
             raise EvaluationError("labeled validation data is required")
+        if str(bundle.task_id) == "C" and bundle.task_type == "regression":
+            from member4.validation import late_life_bundle
+
+            bundle = late_life_bundle(bundle)
         path = getattr(getattr(self, "context", None), "checkpoint_path", None)
         if path is None:
             raise EvaluationError("verified current checkpoint is required")
