@@ -6,6 +6,9 @@
 ## 已实现
 
 - `LLMDecider.bind_round(context)` / `decide(diagnosis, history, budget)`。
+- 支持 `adaptive_update`：Qwen 选择候选数量、最大 epoch 和预算，成员4在范围内
+  逐 epoch 选优；普通单项训练动作仍保留。
+- Qwen提示词会收到成员4的候选策略历史统计，用于减少重复无效搜索。
 - 解析成员二标准 Diagnosis 与 notes JSON；模型决定动作与参数，程序严格校验。
 - 单轮最多一次模型调用，使用平台 `ModelGateway`；输出上限遵循平台限制。
 - 拒绝重复 JSON 键、NaN/Inf、额外字段、非法动作、参数越界、不可执行训练和超预算成本。
@@ -19,11 +22,13 @@
 
 ## 当前边界（务必阅读）
 
-这不是整个比赛作品已完成。成员四的训练组件、成员五的上线门控与 SwanLab 上传不包含在本次实现中。
-默认 `harness.member3.json` 只注册诊断与决策；没有真实训练和门控时，允许动作只有 no_update。
-这样可以验证真实诊断、模型协议及状态链路，不能用它宣称完成自动训练或获得比赛收益。
-旧 `harness.json` / 未设置 CONTEST_CONFIG 时保留成员一原有 fake 模式，用于原有协议测试。
-实际使用务必显式设置成员三配置，避免误跑默认 fake 入口。
+全系统正式配置是 `configs/harness.full.json`，已同时注册成员二的漂移诊断、
+成员三的模型决策、成员四的工业模型训练和成员五的评测门控。镜像默认使用
+该配置。
+
+`configs/harness.member3.json` 只保留为成员三的独立调试配置；没有训练和
+门控组件时，可用动作只有 `no_update`。`configs/harness.json` 保留成员一
+原有的 fake 模式，只用于旧测试和离线演示。
 
 ## 本地安装与测试（无付费调用）
 
@@ -31,7 +36,7 @@
 
 ```powershell
 python -m pip install -e ".[dev]"
-python -m pip install ./contest-harness-sdk-1.0.2.tar.gz
+python -m pip install ./contest-harness-sdk-1.0.5.tar.gz
 python -X utf8 -m pytest -q --basetemp=.test-tmp
 python -X utf8 -m member3.demo
 ```
@@ -44,23 +49,22 @@ Windows 账户无符号链接权限时，仅符号链接测试跳过，其他测
 ## 正式入口
 
 ```powershell
-$env:CONTEST_CONFIG = "configs/harness.member3.json"
+$env:CONTEST_CONFIG = "configs/harness.full.json"
 python app/harness.py describe
 ```
 
 train 需要平台注入 start 帧，不要直接在空终端运行并等待它完成。
-密钥由平台持有，本模块不需要把 API Key 写入配置或镜像。
-Docker 构建命令与成员一一致，启动时指定：
-`CONTEST_CONFIG=/app/configs/harness.member3.json`。
-本次没有构建 Docker 镜像或向真实平台发起调用；正式提交前需在比赛环境复核。
+密钥由平台持有，本模块不需要把 API Key 写入配置或镜像。Docker 镜像默认设置
+`CONTEST_CONFIG=/app/configs/harness.full.json`。正式提交前仍需在比赛环境
+复核一次性调用、CPU/Token 预算和 Linux/amd64 镜像。
 
 本地 orchestrator 使用 FakeModelGateway，仅用于离线接线验证，日志中的 fake-call 不是真实回执。
 原本地 manifest 夹具没有独立验证集；不把训练成绩冒充当前验证成绩，缺少证据时保持 no_update。
 
-## 接成员四、五
+## 成员四、五接口
 
-在 pipeline 配置中添加团队真实实现的 `train_candidate`、`evaluate_and_commit`（格式为 module:Class）。
-训练类须提供：
+`configs/harness.full.json` 已登记团队的 `train_candidate` 和
+`evaluate_and_commit` 实现。训练类接口如下：
 
 ```python
 supported_actions = ("no_update", "finetune", "retrain_full", "retrain_recent")
@@ -82,7 +86,9 @@ def train_candidate(self, bundle, decision, active, budget):
 全量/近期重训均指从当前父模型续训；禁止重新初始化冒充续训。
 模型选择范围：epochs 1–20、学习率 1e-6–0.1、batch_size 1–4096、seed uint32，近期窗口比例 (0,1]。
 如成员四支持范围更小，需同步收紧 decider.py 的提示词与校验，并添加对应测试。
-正式回滚尚无恢复实现，所以模型不可选择 rollback；runner 也拒绝将其伪装成完成。
+`rollback` 只能选择本轮 `rnd.artifacts` 中明确提供的历史 artifact；
+`params` 使用 `target_artifact_id` 或 `target_checkpoint_sha256`。Runner 通过
+SDK `restore_artifact` 下载并校验文件，再把目标 artifact 作为本轮选择提交。
 当前候选提交只写 checkpoint.npz；如果训练依赖额外代码/资产，须与成员一扩展候选交付协议。
 
 ## 预算与记录

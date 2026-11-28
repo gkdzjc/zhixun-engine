@@ -1,0 +1,192 @@
+{
+  "acceptance": {
+    "adaptive": {
+      "failed_trials": 0,
+      "robustness_status": "not_recorded",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "trial_count": 0
+    },
+    "error_count": 0,
+    "evidence_status": "pending",
+    "findings": [
+      {
+        "code": "SWANLAB_OFFLINE",
+        "message": "offline run is valid; public SwanLab evidence has not been exported",
+        "scope": "evidence",
+        "severity": "pending"
+      }
+    ],
+    "pending_count": 1,
+    "runtime_status": "pass",
+    "status": "pending",
+    "warning_count": 0
+  },
+  "active_before": {
+    "activated_at": "2026-11-26T07:05:14+00:00",
+    "checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+    "checkpoint_uri": "previous/checkpoint.npz",
+    "previous": null,
+    "reason": "initial",
+    "schema_version": "active-model.v1",
+    "stage_id": "model-2",
+    "task_id": "B"
+  },
+  "attempt_id": "a1",
+  "candidate": null,
+  "code": {
+    "canonical_sha256": "sha256:d24ab2821496fe2b459361694f0bc88091d134620a564bbb95f28ce31fe35218",
+    "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+    "source_sha256": "sha256:cbb7a5a230b298f8784bfbe8753a0c6051561daa8c7c7331986b5a866b1b5644"
+  },
+  "data": {
+    "training": {
+      "canonical_sha256": "sha256:d24ab2821496fe2b459361694f0bc88091d134620a564bbb95f28ce31fe35218",
+      "classes": [],
+      "created_at": "2026-11-26T07:05:14+00:00",
+      "eval_features": null,
+      "eval_group_ids": [],
+      "eval_ids": [],
+      "eval_targets": null,
+      "feature_count": 34,
+      "feature_schema_id": "workspace.B.features.v1",
+      "feature_uri": "features.jsonl",
+      "label_status": "available",
+      "label_uri": "labels.jsonl",
+      "previous_stage_id": null,
+      "sample_count": 7032,
+      "schema_version": "stage-bundle.v1",
+      "source_sha256": "sha256:cbb7a5a230b298f8784bfbe8753a0c6051561daa8c7c7331986b5a866b1b5644",
+      "stage_id": "round-0003",
+      "task_id": "B",
+      "task_type": "regression"
+    },
+    "validation": {
+      "canonical_sha256": "sha256:0310d6c03d73d70bcf9f6e6621851b0d43c06c3ea06704a37eea8640c83f5d91",
+      "classes": [],
+      "created_at": "2026-11-26T07:05:14+00:00",
+      "eval_features": null,
+      "eval_group_ids": [],
+      "eval_ids": [],
+      "eval_targets": null,
+      "feature_count": 34,
+      "feature_schema_id": "workspace.B.features.v1",
+      "feature_uri": "features.jsonl",
+      "label_status": "available",
+      "label_uri": "labels.jsonl",
+      "previous_stage_id": null,
+      "sample_count": 1679,
+      "schema_version": "stage-bundle.v1",
+      "source_sha256": "sha256:bd3ddeca7360422197c8ab709caf6e4584fef93bfe34791b31a26b0b923a3f29",
+      "stage_id": "round-0003-validation",
+      "task_id": "B",
+      "task_type": "regression"
+    }
+  },
+  "dataset_key": "B",
+  "decision": {
+    "action": "no_update",
+    "attempt_id": "a1",
+    "based_on": "diag-066104ba-718d-4479-b7bc-d075856c7719",
+    "created_at": "2026-11-26T07:05:17+00:00",
+    "decision_id": "dec-44cd8dfa-6438-4fa1-bba1-7732d220626d",
+    "estimated_cost": {
+      "cpu_seconds": 0.0,
+      "label_quota": 0,
+      "tokens": 2189
+    },
+    "params": {},
+    "rationale": "[member3-decision-v2; call_id=pytrio-qwen-0f0cb5b1-0c66-4888-8618-826bb2841520; model] 当前RMSE与参考值一致，perf_drop为0，无性能退化。虽然PSI较高，但历史第2轮已证明在无退化时更新无收益。且label_quota为0，无法验证新标签，盲目训练风险大于收益。",
+    "schema_version": "decision.v1",
+    "stage_id": "round-0003",
+    "task_id": "B"
+  },
+  "diagnosis": {
+    "attempt_id": "a1",
+    "baseline_metrics": {
+      "rmse": 463.43933574495327
+    },
+    "budget_remaining": {
+      "cpu_seconds": 3589.716081,
+      "label_quota": 0.0,
+      "tokens": 116786.0
+    },
+    "created_at": "2026-11-26T07:05:15+00:00",
+    "current_metrics": {
+      "mae": 386.6663059097574,
+      "member2_rmse": 463.43933574495327,
+      "rmse": 463.43933574495327
+    },
+    "diagnosis_id": "diag-066104ba-718d-4479-b7bc-d075856c7719",
+    "drift_detected": false,
+    "drift_score": 0.0,
+    "drift_type": "covariate",
+    "evidence_ids": [
+      "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+      "round-record-41008de621a64aaf8a41356f73695fb2"
+    ],
+    "notes": "{\"v\":\"member2-drift-v2\",\"metric\":\"rmse\",\"current\":463.4393,\"current_src\":\"member2_validation\",\"reference\":463.4393,\"reference_src\":\"at_activation\",\"perf_drop\":0.0,\"new_rows_score\":null,\"new_rows_drop\":null,\"severity\":\"none\",\"split\":\"train_vs_validation\",\"rows\":{\"total\":7032,\"new\":1679},\"signals\":{\"psi_mean\":2.0472,\"psi_max\":5.5237,\"psi_frac_gt_0.25\":0.9412,\"ks_frac_sig\":1.0,\"clip_rate\":0.0007,\"clip_increase\":0.0,\"pred_psi\":2.7924,\"label_shift\":1.6806},\"top_features\":[{\"name\":\"features.vertical.band1_energy_0_2k\",\"psi\":5.524,\"shift_sd\":-0.11},{\"name\":\"features.vertical.rms\",\"psi\":5.031,\"shift_sd\":-0.27},{\"name\":\"features.vertical.spectral_rms\",\"psi\":5.012,\"shift_sd\":-0.27},{\"name\":\"features.vertical.mean_abs\",\"psi\":5.001,\"shift_sd\":-0.26},{\"name\":\"features.horizontal.spectral_centroid\",\"psi\":4.593,\"shift_sd\":-1.05}],\"rule\":\"成绩未降，CPU 预算充足，轻量续训（由验证门控把关）\",\"epochs_hint\":5,\"model_seed\":42,\"new_fraction\":null,\"update_hint\":{\"action\":\"adaptive_update\",\"max_candidates\":1,\"max_epochs\":1,\"why\":\"no drop: light search, gate decides\"},\"trend\":[{\"round\":1,\"severity\":\"severe\",\"perf_drop\":1.919,\"psi_mean\":2.0472,\"clip_rate\":0.0007,\"recommendation\":\"retrain_full\"},{\"round\":2,\"severity\":\"none\",\"perf_drop\":0.0,\"psi_mean\":2.0472,\"clip_rate\":0.0007,\"recommendation\":\"finetune\"},{\"round\":3,\"severity\":\"none\",\"perf_drop\":0.0,\"psi_mean\":2.0472,\"clip_rate\":0.0007,\"recommendation\":\"finetune\"}],\"budget_warnings\":[\"label_quota\"],\"model\":\"loaded\",\"cpu_s\":0.74}",
+    "recommendation": "finetune",
+    "schema_version": "diagnosis.v1",
+    "stage_id": "round-0003",
+    "task_id": "B"
+  },
+  "evaluation": null,
+  "final_action": "no_update",
+  "history_ids": [
+    "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+    "round-record-41008de621a64aaf8a41356f73695fb2"
+  ],
+  "metrics": {
+    "baseline": {
+      "mae": 386.6663059097574,
+      "member2_rmse": 463.43933574495327,
+      "rmse": 463.43933574495327
+    },
+    "candidate": {},
+    "delta": null,
+    "metric_name": "rmse"
+  },
+  "model_call_ids": [
+    "pytrio-qwen-0f0cb5b1-0c66-4888-8618-826bb2841520"
+  ],
+  "platform_ack": {
+    "accepted": true,
+    "ack_id": null,
+    "received": true,
+    "source": "rnd.finish"
+  },
+  "record_id": "round-record-f302c83fdd994f91ae039300387bdbbb",
+  "resources": {
+    "evaluation_cost": {},
+    "limits": {
+      "cpu_seconds": 3600,
+      "label_quota": 0,
+      "max_candidates_per_stage": 2,
+      "max_stages": 60,
+      "tokens": 120000
+    },
+    "remaining": {
+      "cpu_seconds": 3585.62362,
+      "label_quota": 0,
+      "tokens": 114597
+    },
+    "used": {
+      "candidates": 0,
+      "cpu_seconds": 14.37638,
+      "label_quota": 0,
+      "stages": 3,
+      "tokens": 5403
+    }
+  },
+  "round_index": 3,
+  "run_id": "live-B-live-qwen-20261126-final-b10",
+  "schema_version": "round-record.v1",
+  "selected_artifact_id": "model-2",
+  "stage_id": "round-0003",
+  "swanlab": {
+    "mode": "offline",
+    "status": "local_only"
+  },
+  "task_id": "B"
+}

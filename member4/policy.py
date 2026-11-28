@@ -1,0 +1,422 @@
+"""Task-level training priors and the bounded candidate portfolio."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+
+# Candidate plans are still anchored to the official parent checkpoint: they may
+# change the data window, learning rate, batch size, sample weights, parent
+# regularization (EWC-lite), augmentation and weight averaging, but never the
+# task / feature paths / classes. Width changes require recorded parent pruning.
+POLICIES = {
+    "A": {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 2,
+        "task_type": "classification",
+        "metric_name": "macro_f1",
+        "metric_direction": "maximize",
+        "allowed_actions": ("no_update", "adaptive_update"),
+        "max_candidates": 3,
+        # member2.compare (UCI gas drift, 3 seeds x 10 rounds): a 20-epoch cap with
+        # per-epoch validation selection reached mean F1 0.940 vs 0.926 at 5 epochs;
+        # CPU stayed under 4 s per run, far below the 3600 s budget.
+        "max_epochs": 20,
+        "window_mode": "global",
+        "weighting": "class_balance",
+        "guidance": (
+            "比较全量1个epoch、最多20个epoch，以及类别平衡的低学习率候选；"
+            "性能没有下降且没有新数据时选择no_update。"
+        ),
+    },
+    "B": {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 1,
+        "task_type": "regression",
+        "metric_name": "rmse",
+        "metric_direction": "minimize",
+        "allowed_actions": ("no_update", "adaptive_update"),
+        "max_candidates": 3,
+        "max_epochs": 5,
+        "window_ratio": 0.3,
+        "window_mode": "global",
+        "weighting": "none",
+        "guidance": (
+            "优先使用全局尾部近期数据；比较结构化剪枝（24→8个隐藏单元，从父模型"
+            "迁移保留权重）与1/3/5个epoch的长短候选，并审计最差轴承（验证集上"
+            "绝对RMSE最大的轴承）。低学习率、低RUL加权、历史回放与全量短续训"
+            "作为备选。无退化时，只要 update_hint 给出 adaptive_update（包括 1 候选"
+            "×1 epoch 的轻量搜索和连续稳定后的定期探测），就执行该搜索，由验证"
+            "门控拒绝退化候选；只有连续两次同类尝试被拒、预算不足或提示为"
+            "no_update 时才选择 no_update。"
+        ),
+    },
+    "C": {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 8,
+        "task_type": "regression",
+        "metric_name": "rmse",
+        "metric_direction": "minimize",
+        "allowed_actions": ("no_update", "adaptive_update"),
+        "max_candidates": 3,
+        # C's validation curve is non-monotone: on the platform-shaped rows, the
+        # recent-20% window reached RMSE 52.22 at epoch 2 but 51.78 at epoch 8,
+        # and full data reached 51.78 at epoch 7.  Selecting over up to 8 epochs
+        # (member4's cap) recovers that gain; early stopping would miss it.
+        "max_epochs": 8,
+        "window_ratio": 0.2,
+        "window_mode": "global",
+        "weighting": "none",
+        "guidance": (
+            "优先比较全局尾部近期数据最多8个epoch（逐epoch选优）、结构化剪枝"
+            "（32→24个隐藏单元，从父模型迁移保留权重，最多4个epoch）、全量最多8个"
+            "epoch，以及低学习率/低 RUL 加权/回放候选；C 的候选可以用当前训练集"
+            "重新拟合输入标准化统计量。同时审计最差unit的绝对RMSE。无退化但"
+            "update_hint 给出轻量搜索时执行该搜索，RMSE 没有改善再由门控拒绝；"
+            "只有提示为 no_update 或连续同类尝试被拒时才选择 no_update。"
+        ),
+    },
+}
+
+
+def policy_hints(dataset_key: str, *, replay_available: bool = False, strategy_stats: dict | None = None) -> dict:
+    """Return serializable soft guidance for the Qwen decision prompt."""
+    policy = POLICIES.get(str(dataset_key))
+    if policy is None:
+        return {
+            "allowed_actions": ["no_update", "adaptive_update"],
+            "max_candidates": 2,
+            "max_epochs": 5,
+            "window_mode": "global",
+            "guidance": "只在存在可测量退化或明确新工况时更新。",
+        }
+    result = deepcopy(policy)
+    result["guidance"] += (
+        "稳定且无新数据时，探测资格由成员5执行层校验：每4轮允许1候选1epoch，"
+        "CPU至少剩余25%；连续2次实际探测未提升后冷却8轮。"
+    )
+    result["replay_available"] = bool(replay_available)
+    if strategy_stats:
+        result["strategy_history"] = deepcopy(strategy_stats)
+    return result
+
+
+def _light_plan(window: float, replay_available: bool) -> dict:
+    """Cheap parent-anchored candidate for a round with only a little new data."""
+    return {
+        "name": "light-recent",
+        "action": "retrain_recent",
+        "window_ratio": window,
+        "window_mode": "global",
+        "max_epochs": 1,
+        "learning_rate": 0.0005,
+        "weighting": "low_rul",
+        "anchor_lambda": 0.001,
+        "data_mode": "replay" if replay_available else "recent",
+        "replay_fraction": 0.3 if replay_available else 0.0,
+    }
+
+
+def candidate_plans(
+    dataset_key: str,
+    *,
+    max_candidates: int,
+    max_epochs: int,
+    new_fraction: float = 0.0,
+    replay_available: bool = False,
+    strategy_stats: dict | None = None,
+) -> list[dict]:
+    """Build a small, task-specific portfolio; every plan starts from the parent."""
+    if type(max_candidates) is not int or not 1 <= max_candidates <= 3:
+        raise ValueError("max_candidates must be in 1..3")
+    if type(max_epochs) is not int or not 1 <= max_epochs <= 20:
+        raise ValueError("max_epochs must be in 1..20")
+
+    key = str(dataset_key)
+    new_fraction = min(1.0, max(0.0, float(new_fraction)))
+    if key == "A":
+        plans = [
+            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
+            {"name": "full-selected", "action": "retrain_full", "max_epochs": min(20, max_epochs)},
+            {
+                "name": "full-balanced",
+                "action": "retrain_full",
+                "max_epochs": min(10, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "class_balance",
+                "swa": True,
+                "swa_window": 3,
+            },
+        ]
+        if replay_available:
+            plans.append({
+                "name": "replay-full",
+                "action": "retrain_full",
+                "data_mode": "replay",
+                "replay_fraction": 0.15,
+                "max_epochs": min(2, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "class_balance",
+            })
+    elif key == "B":
+        window = 0.3
+        plans = [
+            {
+                "name": "recent-short",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(1, max_epochs),
+            },
+            {
+                "name": "recent-selected",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(3, max_epochs),
+            },
+            # Local sweep on the platform-shaped rows: the global 30% tail with
+            # 5 epochs improved both the mean (681.16 -> 630.43) and the worst
+            # bearing (Bearing3_4 710.81 -> 651.44).  Per-group windows and
+            # group-balanced weights hurt both (mean +55 and worst +81 worse
+            # than the parent), so the group recipes stay available but out of
+            # the default portfolio.
+            {
+                "name": "recent-long",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(5, max_epochs),
+            },
+            {
+                "name": "recent-lr-low",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(3, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "low_rul",
+                "swa": True,
+                "swa_window": 3,
+            },
+            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
+            {
+                "name": "full-selected",
+                "action": "retrain_full",
+                "max_epochs": min(3, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "low_rul",
+                "swa": True,
+                "swa_window": 3,
+            },
+            {
+                "name": "recent-aug",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(2, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "low_rul",
+                "augment": "jitter",
+            },
+        ]
+        # The organizer confirmed structured pruning counts as continued
+        # training.  On the platform-shaped rows, 24 -> 8 hidden units on the
+        # widest recent window took B from 681.16/1064.97 (mean/worst batch)
+        # to 459.76/692.93, far ahead of any weight-only candidate.
+        plans.insert(1, {
+            "name": "pruned-recent",
+            "action": "retrain_recent",
+            "window_ratio": max(window, 0.5),
+            "window_mode": "global",
+            "max_epochs": min(5, max_epochs),
+            "transform": {"kind": "prune_hidden", "keep": 8, "ranking": "combined"},
+            # Pruning moves many units at once, so group deltas are noisier;
+            # the mean and worst-batch gains are large enough to accept a
+            # bigger single-group regression (see member4/README.md).
+            "worst_penalty": 0.25,
+        })
+        if replay_available:
+            plans.insert(2, {
+                "name": "replay-recent",
+                "action": "retrain_recent",
+                "data_mode": "replay",
+                "replay_fraction": 0.2,
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(2, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "low_rul",
+                "anchor_lambda": 0.001,
+            })
+    elif key == "C":
+        window = 0.2
+        plans = [
+            {
+                "name": "recent-selected",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(8, max_epochs),
+                "input_refit": True,
+            },
+            # Member4's C primary: full data up to 8 epochs.  On the streamed
+            # projection (92,740 rows) this reached 51.718 at epoch 7, versus
+            # 52.087 for the old one-epoch full candidate and 52.389 for the
+            # recent window, so it wins in both full and reduced-data rounds.
+            {
+                "name": "full-selected",
+                "action": "retrain_full",
+                "max_epochs": min(8, max_epochs),
+                "input_refit": True,
+            },
+            # Averaging the two epochs gave the best local combination
+            # (mean 52.87 -> 51.83, worst unit FD004|179 132.84 -> 128.45);
+            # per-group windows lost ~15 RMSE on the mean.
+            {
+                "name": "recent-swa",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(2, max_epochs),
+                "swa": True,
+                "swa_window": 2,
+            },
+            {
+                "name": "recent-lr-low",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(2, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "low_rul",
+                "swa": True,
+                "swa_window": 2,
+            },
+            {
+                "name": "recent-aug",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(2, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "low_rul",
+                "augment": "jitter",
+            },
+        ]
+        # C's 32 hidden units tolerate a milder cut: 24 units reached 51.87 at
+        # epoch 4 (from 52.24 at epoch 2), with the tail still better than the
+        # parent's 252,654 NASA score.
+        plans.insert(1, {
+            "name": "pruned-recent",
+            "action": "retrain_recent",
+            "window_ratio": window,
+            "window_mode": "global",
+            "max_epochs": min(4, max_epochs),
+            "transform": {"kind": "prune_hidden", "keep": 24, "ranking": "combined"},
+            "worst_penalty": 0.25,
+        })
+        if replay_available:
+            plans.insert(2, {
+                "name": "replay-recent",
+                "action": "retrain_recent",
+                "data_mode": "replay",
+                "replay_fraction": 0.1,
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(2, max_epochs),
+                "learning_rate": 0.001,
+                "weighting": "low_rul",
+                "anchor_lambda": 0.001,
+            })
+    else:
+        window = 0.3
+        plans = [
+            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
+            {
+                "name": "recent-selected",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
+                "max_epochs": min(3, max_epochs),
+            },
+        ]
+
+    # A round with only a little new data should not trigger the full 3xN
+    # portfolio: put a cheap, parent-anchored, replay-mixed candidate first.
+    light_search = max_candidates == 1 and max_epochs == 1
+    if key in ("B", "C") and 0.0 < new_fraction < 0.05:
+        window = 0.3 if key == "B" else 0.2
+        plans.insert(0, _light_plan(window, replay_available))
+    elif key == "B" and light_search:
+        # Idle probe after a stable streak.  Measured from the pruned 8-unit
+        # parent: the last 10% of rows with one default-lr epoch improves RMSE
+        # 461.75 -> 458.56 and the worst batch 689.85 -> 672.68, while the 30%
+        # anchored light plan regresses -0.55.  So the B probe targets the
+        # low-RUL tail directly.
+        plans.insert(0, {
+            "name": "probe-recent",
+            "action": "retrain_recent",
+            "window_ratio": 0.1,
+            "window_mode": "global",
+            "max_epochs": 1,
+        })
+
+    # Every B/C candidate is judged by mean improvement minus a penalty when
+    # its worst absolute group regresses; A keeps the plain metric.
+    if key in ("B", "C"):
+        for plan in plans:
+            plan.setdefault("worst_penalty", 0.5)
+
+    core = plans[:min(2, len(plans))]
+    optional = plans[min(2, len(plans)):]
+    if strategy_stats:
+        optional.sort(
+            key=lambda plan: (
+                float(strategy_stats.get(plan["name"], {}).get("mean_improvement", 0.0)),
+                int(strategy_stats.get(plan["name"], {}).get("wins", 0)),
+            ),
+            reverse=True,
+        )
+    selected = []
+    seen = set()
+    for plan in core + optional:
+        transform = plan.get("transform") or {}
+        identity = (
+            plan["action"],
+            plan.get("window_ratio"),
+            plan.get("window_mode", "global"),
+            plan.get("data_mode", "recent"),
+            plan.get("learning_rate"),
+            plan.get("weighting"),
+            bool(plan.get("swa")),
+            plan.get("augment"),
+            plan.get("anchor_lambda"),
+            plan["max_epochs"],
+            tuple(sorted(transform.items())),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        selected.append(plan)
+        if len(selected) == max_candidates:
+            break
+    return selected

@@ -6,17 +6,36 @@ adapts the official ``contest_harness`` round object without importing it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 from typing import Mapping, Protocol
 
-from .codec import DEFAULT_FORBIDDEN, MAX_FILE_BYTES, flatten_inputs, parse_jsonl
-from .contracts import StageDescriptor, StageProfile, strict_json_loads
+from .codec import (
+    DEFAULT_FORBIDDEN,
+    MAX_FILE_BYTES,
+    TrustedRows,
+    TrustedStageFiles,
+    flatten_inputs,
+    parse_jsonl,
+)
+from .contracts import StageDescriptor, StageProfile, canonical_json, strict_json_loads
 from .errors import ConfigError, StageDataError
 
 MANIFEST_SCHEMA = "stage-manifest.v1"
 ALLOWED_STAGE_FILES = {"profile.json", "features.jsonl", "labels.jsonl"}
+
+# Public workspace rows carry provenance under ``meta``.  Grouping by source
+# batch, bearing or engine unit keeps "recent" windows and group-disjoint
+# robustness folds meaningful; falling back to the row id silently makes every
+# row a singleton group and turns those checks into row-level noise.
+DEFAULT_GROUP_FIELDS = {
+    "A": ("meta.source_batch",),
+    "B": ("meta.bearing",),
+    "C": ("meta.source_subset", "meta.unit"),
+}
 
 
 class StageSource(Protocol):
@@ -112,11 +131,71 @@ class LocalManifestSource:
             handle.write(line + "\n")
 
 
+# Metrics our evaluators compute, and their mathematically fixed direction.
+KNOWN_METRICS = {"macro_f1": "maximize", "accuracy": "maximize", "balanced_accuracy": "maximize",
+                 "rmse": "minimize", "mae": "minimize"}
+_METRIC_ALIASES = {"macrof1": "macro_f1", "f1macro": "macro_f1", "f1": "macro_f1", "macro_f1_score": "macro_f1",
+                   "acc": "accuracy", "rootmeansquarederror": "rmse", "meanabsoluteerror": "mae"}
+
+
+def _metric_key(value) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("key") or value.get("id") or value.get("metric")
+    if isinstance(value, (list, tuple)) and value:
+        return _metric_key(value[0])
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if text in KNOWN_METRICS:
+        return text
+    return _METRIC_ALIASES.get(text.replace("_", ""), text)
+
+
+def _direction_word(value) -> str | None:
+    if isinstance(value, bool):
+        return None
+    text = str(value).strip().lower()
+    if any(word in text for word in ("min", "low", "less", "small", "decreas", "越低", "越小")):
+        return "minimize"
+    if any(word in text for word in ("max", "high", "great", "larg", "increas", "越高", "越大")):
+        return "maximize"
+    return None
+
+
+def normalize_metric(task: Mapping, task_type: str) -> tuple[str, str]:
+    """(metric_name, direction) from a task contract, robust to its wording.
+
+    The platform contract is not documented field by field: the metric may be a
+    string, an object or a list, and the direction may say ``lower_is_better`` or
+    ``min``.  A metric we compute keeps its fixed direction (RMSE is always
+    minimised); an unknown metric falls back to the task default.
+    """
+    default = "macro_f1" if task_type == "classification" else "rmse"
+    name = None
+    for key in ("metric_name", "metric", "primary_metric", "metrics"):
+        name = _metric_key(task.get(key))
+        if name:
+            break
+    if name not in KNOWN_METRICS:
+        name = default
+    if name in KNOWN_METRICS:
+        return name, KNOWN_METRICS[name]
+    direction = None
+    metric = task.get("metric") if isinstance(task.get("metric"), dict) else {}
+    for value in (task.get("direction"), task.get("metric_direction"), task.get("goal"), metric.get("direction")):
+        direction = direction or (_direction_word(value) if value is not None else None)
+    return name, direction or ("maximize" if task_type == "classification" else "minimize")
+
+
 class WorkspaceV2Source:
     """Adapt one official ``Round`` frame into the internal stage contract."""
 
-    def __init__(self, rnd):
+    def __init__(self, rnd, class_order=None):
         self.rnd = rnd
+        # The parent checkpoint's class order.  The task contract may list the same
+        # classes in another order (the platform's A contract does); label indices
+        # must follow the checkpoint, otherwise every model looks mismatched.
+        self.class_order = list(class_order) if class_order else None
         self._descriptor = StageDescriptor(
             task_id=str(rnd.dataset_key),
             stage_id=f"round-{int(rnd.round_index):04d}",
@@ -147,9 +226,14 @@ class WorkspaceV2Source:
         classes = task.get("classes")
         if classes is None and task_type == "classification":
             classes = sorted({row.get("answer") for row in self._train_rows if isinstance(row.get("answer"), str)})
-        group_field = task.get("group_field") or "id"
-        if isinstance(group_field, list):
-            group_field = tuple(group_field)
+        if (task_type == "classification" and classes and self.class_order
+                and len(self.class_order) == len(classes) and set(self.class_order) == set(classes)):
+            classes = list(self.class_order)
+        # Always materialise an explicit ``group`` column in the label
+        # projection.  The task contract wins; otherwise use the dataset's
+        # documented provenance field (``meta.bearing`` etc.).
+        self._group_fields = self._resolve_group_fields(task)
+        group_field = "group"
         forbidden = task.get("forbidden_input_fields")
         if not forbidden:
             forbidden = list(DEFAULT_FORBIDDEN)
@@ -166,6 +250,69 @@ class WorkspaceV2Source:
             group_split=str(task.get("group_split") or "allow_overlap"),
         )
 
+    def _resolve_group_fields(self, task: Mapping) -> tuple[str, ...]:
+        declared = task.get("group_field")
+        if isinstance(declared, str) and declared:
+            return (declared,)
+        if isinstance(declared, (list, tuple)) and declared:
+            fields = tuple(str(item) for item in declared if str(item))
+            if fields:
+                return fields
+        return DEFAULT_GROUP_FIELDS.get(str(self.rnd.dataset_key), ("id",))
+
+    @staticmethod
+    def _lookup_field(row: Mapping, field: str):
+        if field in row and not isinstance(row[field], (dict, list)):
+            return row[field]
+        current = row
+        for part in field.split("."):
+            if not isinstance(current, dict) or part not in current:
+                return None
+            current = current[part]
+        if isinstance(current, (dict, list)) or current is None:
+            return None
+        return current
+
+    def _group_from_id(self, sample_id: str) -> str:
+        """Recover provenance from the public sample id when ``meta`` is absent.
+
+        The platform projection only guarantees ``id`` / ``inputs`` / ``answer``.
+        The reference packages encode the group in the id (XJTU bearing, C-MAPSS
+        unit, UCI source batch), so a conservative id parser keeps group-disjoint
+        validation and the worst-group audit available on platform-shaped rows.
+        Unknown ids stay singleton groups.
+        """
+
+        key = str(getattr(self.rnd, "dataset_key", ""))
+        if key == "B":
+            match = re.search(r"(Bearing\d+_\d+)", sample_id, re.IGNORECASE)
+            if match:
+                return match.group(1)
+        elif key == "C":
+            match = re.search(r"(fd\d+).*?(u\d+)", sample_id, re.IGNORECASE)
+            if match:
+                return f"{match.group(1).lower()}|{match.group(2).lower()}"
+        elif key == "A":
+            match = re.search(r"(?:^|_)(b\d+)(?:_|$)", sample_id, re.IGNORECASE)
+            if match:
+                return match.group(1).lower()
+        return sample_id
+
+    def _group_for_row(self, row: Mapping) -> str:
+        fields = self._group_fields
+        if tuple(fields) == ("id",):
+            return str(row["id"])
+        parts = []
+        for field in fields:
+            value = self._lookup_field(row, field)
+            if value is None:
+                # A missing provenance field must not merge unrelated rows.
+                # Recover it from the public id when possible, otherwise keep
+                # the row as a singleton group.
+                return self._group_from_id(str(row["id"]))
+            parts.append(str(value))
+        return "|".join(parts) or self._group_from_id(str(row["id"]))
+
     def next(self) -> StageDescriptor | None:
         if self._used:
             return None
@@ -177,30 +324,32 @@ class WorkspaceV2Source:
         return list(self._validation_rows)
 
     def _raw(self, rows, prefix: str) -> dict[str, bytes]:
-        feature_lines = []
-        label_lines = []
+        feature_rows = TrustedRows()
+        label_rows = TrustedRows()
         limits = self.profile.limits or {}
         max_rows = int(limits.get("max_rows", 2_000_000))
         for number, row in enumerate(rows, 1):
             if not isinstance(row, dict) or not isinstance(row.get("id"), str) or "inputs" not in row:
                 raise StageDataError(f"{prefix} row {number} is not a valid sample")
-            feature_lines.append(json.dumps(
-                {"id": row["id"], "inputs": flatten_inputs(row["inputs"], number)},
-                ensure_ascii=False,
-            ))
+            feature_rows.append({"id": row["id"], "inputs": row["inputs"]})
             if "answer" in row:
-                label_lines.append(json.dumps(
-                    {"id": row["id"], "answer": row["answer"], "group": row["id"]},
-                    ensure_ascii=False,
-                ))
-            if len(feature_lines) > max_rows:
+                label_rows.append({
+                    "id": row["id"],
+                    "answer": row["answer"],
+                    "group": self._group_for_row(row),
+                })
+            if len(feature_rows) > max_rows:
                 raise StageDataError(f"{prefix} exceeds max_rows={max_rows}")
-        files = {
+        digest = hashlib.sha256()
+        for row in rows:
+            digest.update(canonical_json(row).encode("utf-8"))
+            digest.update(b"\n")
+        files = TrustedStageFiles({
             "profile.json": json.dumps(self.profile.to_dict(), ensure_ascii=False, sort_keys=True).encode("utf-8"),
-            self.profile.feature_uri: ("\n".join(feature_lines) + "\n").encode("utf-8"),
-        }
-        if label_lines:
-            files[self.profile.label_uri] = ("\n".join(label_lines) + "\n").encode("utf-8")
+            self.profile.feature_uri: feature_rows,
+        }, source_digest="sha256:" + digest.hexdigest())
+        if label_rows:
+            files[self.profile.label_uri] = label_rows
         return files
 
     def read(self, descriptor: StageDescriptor | None = None) -> Mapping[str, bytes]:
@@ -214,15 +363,19 @@ class WorkspaceV2Source:
 
     @property
     def metric_name(self) -> str:
-        task = self._contract()
-        return str(task.get("metric_name") or task.get("metric") or
-                   ("macro_f1" if self.profile.task_type == "classification" else "rmse"))
+        return normalize_metric(self._contract(), self.profile.task_type)[0]
 
     @property
     def metric_direction(self) -> str:
+        return normalize_metric(self._contract(), self.profile.task_type)[1]
+
+    @property
+    def metric_contract(self) -> dict:
+        """The raw metric fields of the task contract, small, for the round evidence."""
         task = self._contract()
-        return str(task.get("direction") or task.get("metric_direction") or
-                   ("maximize" if self.profile.task_type == "classification" else "minimize"))
+        keys = ("metric", "metric_name", "metrics", "primary_metric", "direction", "metric_direction",
+                "goal", "higher_is_better", "lower_is_better", "greater_is_better")
+        return {key: str(task[key])[:200] for key in keys if key in task}
 
 
 class PlatformStageSource:

@@ -23,7 +23,9 @@ validation bundle, which rows are new, the reference scores and a state folder.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 import time
 import uuid
 
@@ -31,10 +33,11 @@ import numpy as np
 
 from zhixun_harness.contracts import Diagnosis
 from ._compat import import_baselines
+from member4.strategy import probe_status, stable_round_streak
 
 from . import signals as sig
 
-VERSION = "member2-drift-v1"
+VERSION = "member2-drift-v4"
 MAX_ROWS = 50_000          # per side for distribution tests (C has 113k training rows)
 HISTORY_KEEP = 30
 UNLIMITED = 1e15           # Diagnosis.budget_remaining must be numbers; None limit -> this
@@ -56,7 +59,18 @@ TH_REGRESSION = {"perf_mild": 0.10, "perf_severe": 0.30}
 # candidate from going live).  On C-MAPSS this lowered RMSE; on UCI it changed nothing.
 IDLE_LIGHT_UPDATE = True
 IDLE_MIN_CPU_SHARE = 0.5
-EPOCHS_HINT = {"severe": 20, "mild": 20, "light": 5}   # mild=10 was too little on UCI: the gate rejected 2 of 3 candidates
+# Search size on such a round.  Re-measured on the integrated code (member2.compare, 3 seeds
+# x 10 rounds): a full search instead of 1 candidate x 1 epoch gave C RMSE 65.6 vs 66.2 and
+# A F1 0.940 vs 0.940, for about 0.4 s more CPU per run (budget 3600 s).  So while at least
+# IDLE_MIN_CPU_SHARE of the CPU budget is left, idle rounds use the full task search too.
+IDLE_FULL_SEARCH = True
+EPOCHS_HINT = {"severe": 20, "mild": 20, "light": 5}
+# Rollback signal: an earlier *active* model must beat the current one on this round's
+# validation rows by this margin (F1 absolute / RMSE relative) before rollback is suggested.
+ROLLBACK_MARGIN = {"classification": 0.01, "regression": 0.03}
+MODEL_COPIES_KEEP = 2      # parent copies kept in members/drift/models (state limit: 64 files)
+_REF_CN = {"at_activation": "上线时成绩", "in_sample_training_rows": "训练集内成绩",
+           "last_round": "上一轮成绩", "none": "无参考"}   # mild=10 was too little on UCI: the gate rejected 2 of 3 candidates
 
 
 class DriftDiagnoser:
@@ -184,9 +198,17 @@ class DriftDiagnoser:
             or cov.get("clip_increase", 0) > TH["clip_rate"] or cov.get("label_shift", 0) > TH["label_shift"]
             or cov.get("regime_tv", 0) > TH["regime_tv"] or cov.get("unseen_regime_share", 0) > 0.05)
         degraded = severity in ("mild", "severe")
-        if degraded and covariate:
+        # First look at a model (typically round 1): no measured score for it yet and no
+        # earlier rows to compare with, so the reference is its fit on the very rows it was
+        # trained on.  The gap to validation is a generalisation gap, not evidence of a
+        # concept change.  Severity (and therefore the search size) is unchanged; only the
+        # drift label is not claimed.  With old-vs-new rows the new rows are out of sample
+        # for the model and a drop there is real evidence.
+        baseline_round = ref_source == "in_sample_training_rows" and split != "old_vs_new_train"
+        concept_evidence = degraded and not baseline_round
+        if concept_evidence and covariate:
             drift_type = "mixed"
-        elif degraded:
+        elif concept_evidence:
             drift_type = "concept"
         elif covariate:
             drift_type = "covariate"
@@ -198,9 +220,53 @@ class DriftDiagnoser:
         # --- 3. budget and recommendation ----------------------------------------------------
         remaining = {k: (UNLIMITED if v is None else float(v)) for k, v in budget.remaining().items()}
         exhausted = budget.exhausted() if hasattr(budget, "exhausted") else []
+        label_limit = (getattr(budget, "limits", {}) or {}).get("label_quota")
+        if label_limit == 0:
+            # A zero label quota is a config sentinel, not a resource warning.
+            exhausted = [item for item in exhausted if item != "label_quota"]
         cpu_limit = (getattr(budget, "limits", {}) or {}).get("cpu_seconds")
         cpu_share_left = None if not cpu_limit else remaining["cpu_seconds"] / cpu_limit
-        recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left)
+        no_new_rows = mask is not None and len(mask) == len(x) and not mask.any()
+        new_fraction = (
+            float(mask.mean())
+            if mask is not None and len(mask) == len(x) and len(mask)
+            else None
+        )
+        strategy_policy = getattr(ctx, "training_policy", {}) or {}
+        probe = dict(probe_status(
+            strategy_policy,
+            getattr(ctx, "round_log", []) or [],
+            cpu_share_left=cpu_share_left,
+        ))
+        historical_probe_due = probe["due"]
+        stable_round = severity == "none" and no_new_rows
+        if historical_probe_due and not stable_round:
+            probe.update(
+                due=False,
+                eligible=False,
+                reason="current degradation or new training data takes priority",
+                suppressed_by_current_round=True,
+            )
+        else:
+            probe["suppressed_by_current_round"] = False
+        probe_due = probe["due"]
+        recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left,
+                                                      no_new_rows=no_new_rows, new_fraction=new_fraction, probe_due=probe_due,
+                                                      probe_reason=probe["reason"])
+        rollback_hint = self._rollback_hint(metric, task, model, current, x_val, y_val, n_classes)
+        if rollback_hint is not None:
+            # Measured on the UCI / C-MAPSS streams: replacing training by a rollback lost
+            # 0.04 F1 (A) and 2 RMSE (C), because a drop usually means new drift that
+            # retraining fixes better.  So the old model only *competes* with this round's
+            # candidates (the round runner compares them); it replaces training only when
+            # we would not train anyway.
+            note = (f"曾上线的模型 {rollback_hint['target_artifact_id']} 在本轮验证集上 {metric}="
+                    f"{rollback_hint['target_score']}，优于当前模型的 {rollback_hint['current']}")
+            if recommendation in ("no_update", "investigate"):
+                recommendation, epochs = "rollback", 0
+                why = note + "；本轮不训练，建议直接回滚"
+            else:
+                why = why + "；" + note + "，将作为额外候选与训练结果比较"
 
         score = max(0.0, primary) / perf_th["perf_severe"] if primary is not None else \
             cov.get("psi_mean", 0.0) / TH["psi_mean"]
@@ -211,9 +277,25 @@ class DriftDiagnoser:
             "reference": _r(reference), "reference_src": ref_source, "perf_drop": _r(drop),
             "new_rows_score": _r(new_rows_score), "new_rows_drop": _r(drop_new),
             "severity": severity, "split": split,
-            "rows": {"total": int(len(x)), "new": int(len(x_new)) if x_new is not None else 0},
+            "rows": {
+                "total": int(len(x)),
+                "new": int(mask.sum()) if mask is not None and len(mask) == len(x) else 0,
+                "new_known": bool(mask is not None and len(mask) == len(x)),
+                "validation": int(len(x_val)) if x_val is not None else 0,
+            },
             "signals": {k: (_r(v) if isinstance(v, float) else v) for k, v in cov.items()},
             "top_features": top, "rule": why, "epochs_hint": epochs,
+            "model_seed": _model_seed(model),
+            "new_fraction": _r(new_fraction) if new_fraction is not None else None,
+            "probe_status": probe,
+            "probe_due": probe_due,
+            "stable_rounds": probe["stable_rounds"],
+            "update_hint": _update_hint(severity, recommendation, ctx, cpu_share_left, probe=probe_due,
+                                        new_fraction=new_fraction),
+            "baseline_round": baseline_round,
+            "rollback_hint": rollback_hint,
+            "attribution": _attribution(metric, current, reference, ref_source, drop, baseline_round, cov,
+                                        top, mask, no_new_rows, rollback_hint),
             "trend": history[-4:], "budget_warnings": exhausted,
             "model": "loaded" if model is not None else model_problem,
             "cpu_s": round(time.process_time() - started, 3),
@@ -282,9 +364,18 @@ class DriftDiagnoser:
         return None, "none"
 
     @staticmethod
-    def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None):
+    def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None, no_new_rows=False,
+                   probe_due=False, probe_reason="probe not due", new_fraction=None):
         if "cpu_seconds" in exhausted:
             return "no_update", 0, "CPU 预算已用完，保持当前模型"
+        if severity == "none" and no_new_rows:
+            if probe_due:
+                return "finetune", 1, "没有新增训练数据且成绩未降；稳定探测到期，在预算内执行1候选1epoch探测，由验证门控决定是否上线"
+            # nothing new to learn: retraining on the same rows only re-rolls validation noise
+            return "no_update", 0, f"本轮没有新的训练数据且成绩未降；暂不探测（{probe_reason}）"
+        if (severity == "none" and new_fraction is not None
+                and 0.0 < new_fraction < SMALL_NEW_FRACTION):
+            return "no_update", 0, "本轮新增训练数据很少（<0.5%），成绩没有下降，不训练"
         if severity == "severe":
             return "retrain_full", EPOCHS_HINT["severe"], "成绩明显下降（超过严重阈值），用全部数据续训"
         if severity == "mild":
@@ -295,9 +386,81 @@ class DriftDiagnoser:
             return "finetune", EPOCHS_HINT["light"], "出现训练时没见过的运行工况，轻量续训"
         if severity == "unknown":
             return "investigate", 0, "没有参考成绩，也无法加载模型，无法判断"
+        if (severity == "none" and new_fraction is not None
+                and new_fraction < FULL_SEARCH_FRACTION):
+            return "finetune", EPOCHS_HINT["light"], "本轮有少量新数据，轻量续训（1候选×1epoch/回放，由验证门控把关）"
         if IDLE_LIGHT_UPDATE and (cpu_share_left is None or cpu_share_left > IDLE_MIN_CPU_SHARE):
             return "finetune", EPOCHS_HINT["light"], "成绩未降，CPU 预算充足，轻量续训（由验证门控把关）"
         return "no_update", 0, "成绩没有明显下降，保持当前模型以节省算力"
+
+    def _rollback_hint(self, metric, task, model, current, x_val, y_val, n_classes):
+        """Score earlier active models (kept in our state) on this round's validation rows.
+
+        Only lineage entries the frame can restore are considered, and the copy on disk
+        must hash to the lineage digest.  Returns the best one if it beats the current
+        model by ``ROLLBACK_MARGIN``; the round runner re-checks before selecting it.
+        """
+        self._keep_parent_copy()
+        ctx = self.context
+        if ctx is None or current is None or x_val is None or y_val is None or not len(y_val):
+            return None
+        try:
+            from zhixun_harness.round_state import rollback_targets
+            targets = rollback_targets(getattr(ctx, "artifacts", []) or [], ctx.active,
+                                       getattr(ctx, "lineage", []) or [])
+        except Exception:
+            return None
+        best = None
+        for target in targets[:MODEL_COPIES_KEEP]:
+            path = self._copy_path(target["checkpoint_sha256"])
+            if path is None or not path.is_file() or _file_digest(path) != target["checkpoint_sha256"]:
+                continue
+            try:
+                old = import_baselines().model.Model.load(path)
+                score = sig.metric_value(metric, task, y_val, old.predict(x_val), n_classes)
+            except Exception:
+                continue
+            if task == "classification":
+                gain = float(score) - float(current)
+                enough = gain > ROLLBACK_MARGIN["classification"]
+            else:
+                gain = float(current) - float(score)
+                enough = gain > ROLLBACK_MARGIN["regression"] * max(abs(float(current)), 1e-12)
+            if enough and (best is None or gain > best["gain"]):
+                best = {"target_artifact_id": target["artifact_id"],
+                        "checkpoint_sha256": target["checkpoint_sha256"], "metric": metric,
+                        "target_score": _r(score), "current": _r(current), "gain": _r(gain),
+                        "target_round": target.get("round")}
+        return best
+
+    def _copy_path(self, sha):
+        slot = self._slot()
+        if slot is None or not isinstance(sha, str):
+            return None
+        return slot / "models" / (sha.split(":")[-1][:16] + ".npz")
+
+    def _keep_parent_copy(self):
+        """Keep the current parent's bytes so a later round can score it without an RPC."""
+        ctx = self.context
+        path = getattr(ctx, "checkpoint_path", None)
+        sha = getattr(getattr(ctx, "active", None), "checkpoint_sha256", None)
+        target = self._copy_path(sha)
+        if path is None or target is None:
+            return
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.is_file():
+                shutil.copyfile(path, target)
+            keep = {target.name}
+            for item in reversed(list(getattr(ctx, "lineage", []) or [])):
+                copy = self._copy_path(item.get("checkpoint_sha256"))
+                if copy is not None and len(keep) < MODEL_COPIES_KEEP:
+                    keep.add(copy.name)
+            for stale in target.parent.glob("*.npz"):
+                if stale.name not in keep:
+                    stale.unlink()
+        except OSError:
+            return
 
     def _feature_names(self, model, count, dataset):
         paths = (model.meta.get("paths") if model is not None else None) or []
@@ -365,8 +528,121 @@ def _sample(x, rng):
     return x[rng.choice(len(x), MAX_ROWS, replace=False)]
 
 
+def _file_digest(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return "sha256:" + digest.hexdigest()
+
+
+def _attribution(metric, current, reference, ref_source, drop, baseline_round, cov, top, mask, no_new_rows,
+                 rollback_hint) -> str:
+    """One readable sentence about what changed, for the hypothesis and the platform record."""
+    parts = []
+    if current is not None and reference is not None:
+        trend = "下降" if (drop or 0) > 0 else "没有下降"
+        parts.append(f"{metric} 当前 {current:.4f}，{_REF_CN.get(ref_source, ref_source)} {reference:.4f}，{trend}"
+                     + (f" {drop:.3f}" if drop is not None and drop > 0 else ""))
+    elif current is not None:
+        parts.append(f"{metric} 当前 {current:.4f}，没有参考成绩")
+    if baseline_round:
+        parts.append("参考是训练集内成绩：差距是泛化差距，不作为概念漂移的证据")
+    if cov:
+        shift = f"输入分布 PSI 均值 {cov.get('psi_mean', 0):.3f}"
+        if top:
+            shift += "，变化最大：" + "、".join(str(item["name"]) for item in top[:3])
+        parts.append(shift)
+        if cov.get("unseen_regime_share", 0) > 0.05:
+            parts.append(f"未见过的工况占 {cov['unseen_regime_share']:.1%}")
+        if cov.get("label_shift", 0) > TH["label_shift"]:
+            parts.append(f"标签分布变化 {cov['label_shift']:.3f}")
+    if no_new_rows:
+        parts.append("本轮没有新增训练数据")
+    elif mask is not None and len(mask) and 0 < mask.sum() < len(mask):
+        parts.append(f"本轮新增 {int(mask.sum())} 行（{mask.mean():.1%}）")
+    if rollback_hint:
+        parts.append(f"曾上线模型 {rollback_hint['target_artifact_id']} 在本轮验证集上更好"
+                     f"（{rollback_hint['target_score']} vs {rollback_hint['current']}）")
+    text = "；".join(parts)
+    return text.encode("utf-8")[:900].decode("utf-8", errors="ignore")
+
+
 def _r(value, digits=4):
     return None if value is None else round(float(value), digits)
+
+
+def _model_seed(model):
+    """The parent checkpoint's seed: member 4 only resumes training with that seed."""
+    try:
+        return int(model.meta["seed"]) if model is not None else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+LIGHT_SEARCH = {"max_candidates": 1, "max_epochs": 1}
+# Below 0.5% new training rows retraining only re-rolls validation noise; between
+# 0.5% and 5% use one cheap parent-anchored candidate; the full portfolio stays
+# for a measurable drop or a larger new batch.
+SMALL_NEW_FRACTION = 0.005
+FULL_SEARCH_FRACTION = 0.05
+
+
+def _stable_streak(round_log) -> int:
+    return stable_round_streak(round_log)
+
+
+def _update_hint(severity, recommendation, ctx, cpu_share_left=None, probe=False, new_fraction=None):
+    """How big member 4's adaptive search should be this round (a hint for member 3 / Qwen).
+
+    Measured with ``member2.compare`` (A and C, 3 seeds): degraded rounds need the full task
+    default; on rounds without a measurable drop the full search is as good (A) or better (C)
+    than one candidate x one epoch and CPU is not the constraint, so the light search is
+    only used once less than ``IDLE_MIN_CPU_SHARE`` of the CPU budget is left.  Returns None when the trainer
+    does not offer ``adaptive_update``.
+    """
+    supported = tuple(getattr(ctx, "supported_actions", ()) or ())
+    if "adaptive_update" not in supported:
+        return None
+    if recommendation == "rollback":
+        return {"action": "no_update", "why": "not training this round; an earlier active model is better: rollback"}
+    policy = getattr(ctx, "training_policy", {}) or {}
+    if severity in ("mild", "severe"):
+        size = {"max_candidates": int(policy.get("max_candidates", 2)),
+                "max_epochs": int(policy.get("max_epochs", 3))}
+        return {"action": "adaptive_update", **size, "why": "measurable drop: full search"}
+    if probe:
+        size = {
+            "max_candidates": int(policy.get("probe_max_candidates", 1)),
+            "max_epochs": int(policy.get("probe_max_epochs", 1)),
+        }
+        return {
+            "action": "adaptive_update",
+            **size,
+            "why": "stable champion: bounded periodic champion/challenger probe",
+        }
+    if severity == "none" and recommendation in ("finetune", "retrain_full", "retrain_recent"):
+        if new_fraction is not None and new_fraction < FULL_SEARCH_FRACTION:
+            return {"action": "adaptive_update", **LIGHT_SEARCH,
+                    "why": "small new data: 1 candidate x 1 epoch (+replay/anchor), gate decides"}
+        if IDLE_FULL_SEARCH and (cpu_share_left is None or cpu_share_left > IDLE_MIN_CPU_SHARE):
+            if new_fraction is None:
+                size = {
+                    "max_candidates": int(policy.get("idle_max_candidates", 1)),
+                    "max_epochs": int(policy.get("idle_max_epochs", 2)),
+                }
+            else:
+                size = {
+                    "max_candidates": int(policy.get("max_candidates", 2)),
+                    "max_epochs": int(policy.get("max_epochs", 3)),
+                }
+            return {"action": "adaptive_update", **size, "why": "new data: budgeted task search"}
+        return {
+            "action": "adaptive_update",
+            **LIGHT_SEARCH,
+            "why": "no drop, CPU getting short: light search",
+        }
+    return {"action": "no_update", "why": "no drop and no spare budget, or not enough evidence"}
 
 
 def _fit_notes(report: dict, limit: int = 3900) -> str:

@@ -27,6 +27,9 @@ class ComposedPipeline:
     def bind_round(self, context):
         trainer = self.parts.get("train_candidate")
         context.supported_actions = tuple(getattr(trainer, "supported_actions", ("no_update",)))
+        policy = getattr(trainer, "policy_hints", None)
+        if callable(policy):
+            context.training_policy = policy(context.dataset_key)
         if "evaluate_and_commit" not in self.parts:
             context.supported_actions = ("no_update",)
         context.estimate_training_cost = getattr(trainer, "estimate_training_cost", None)

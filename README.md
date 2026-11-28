@@ -9,22 +9,143 @@
 ```
 
 系统既支持对工业模型进行持续训练，也支持通过大模型智能体与 Harness
-自动选择优化策略。所有训练、调整和评估实验都需要记录到 SwanLab。
+自动选择优化策略。每轮训练和评估都会生成本地 JSON 审计记录；需要在线
+实验记录时再上传 SwanLab。
 
-> 当前状态：官方数据包与选手 Harness SDK 1.0.2 已到位；成员 1 的控制面骨架
-> 已实现并通过协议测试，成员 2–5 暂用假实现占位。评分细节和隐藏集仍以平台
-> 规则为准。
+## 当前系统现状
 
-## 新手先理解三个工具
+更新时间：2026-11-27（全员问题修复，见 `docs/全员问题修复-1127.md`）。
+
+| 部分 | 当前状态 | 说明 |
+| --- | --- | --- |
+| 官方 SDK | 已完成 | `contest_harness 1.0.5`，支持 `chunked-v1` 分块上传 |
+| 成员 1：控制面 | 已完成 | `describe / train / predict`、数据适配、预算、状态、候选提交 |
+| 成员 2：漂移诊断 | 已完成 | 指标退化、PSI/KS、工况和输入范围变化诊断 |
+| 成员 3：模型决策 | 代码已完成 | 解析并严格校验 Qwen 动作与参数；平台真实调用尚待试运行 |
+| 成员 4：工业模型训练 | 已完成 | 从平台父检查点续训，支持微调和近期窗口重训 |
+| 成员 5：评测与门控 | 已完成 | 当前/候选模型对比、上线或保留、轮次审计记录 |
+| 本地验证 | 已通过 | `305 passed, 9 skipped`（镜像测试 9 项另跑） |
+| Linux/amd64 镜像 | 本地已构建 | WSL 内构建并通过 describe/predict/离线只读/SIGTERM 验收；平台导入待试运行 |
+| 平台正式评测 | 待进行 | 尚未执行真实 Qwen 调用、10 轮闭环和隐藏集评测 |
+
+系统镜像默认使用 `configs/harness.full.json`，运行时链路为：
+
+```text
+/app/harness.py
+→ contest_submission.train(rnd)
+→ round_runner
+→ member2 漂移诊断
+→ member3 Qwen 决策与参数校验
+→ member4 在预算内比较通用候选并逐 epoch 选优
+   （全量/近期/可选历史回放）
+→ member5 候选评测与上线门控
+→（成员 2 给出 rollback_hint 时）曾上线的模型与本轮候选在验证集上比较
+→ submit_candidate / save_state / finish
+```
+
+任何一步出现可恢复的异常时，`round_runner` 保留父模型、保证有一次模型调用并照常
+`finish`（`final_action = failed`）；只有 SDK 的协议级错误（RPC 结果未知、流中断、
+本轮已结束）和父检查点校验失败会直接抛出。调试时可设 `ZHIXUN_STRICT_ROUND=1` 关闭兜底。
+
+本地 A 包集成轮已经跑通真实诊断、真实工业模型训练和真实验证门控：
+
+```text
+Macro-F1：0.7140 → 0.7257
+候选模型：promote
+Artifact：model-2
+```
+
+该轮使用测试宿主模拟 Qwen 返回决策 JSON，没有消耗平台额度；模型训练、评测、
+候选上传和轮次记录都是实际执行的。它不是平台正式分数。
+
+## 运行中涉及的工具
 
 | 工具 | 作用 | 不是什么 |
 | --- | --- | --- |
 | Git / GitHub | 保存代码、配置和修改历史，方便多人协作与回滚 | 不负责训练模型 |
-| PyTRiO | 提供远程大模型训练和推理算力 | 不会自动替我们完成比赛系统 |
+| `contest_harness` SDK | 平台与参赛镜像之间的协议适配层 | 不负责训练，也不提供官方分数 |
+| PyTRiO / 平台模型网关 | 提供 Qwen 等大模型调用能力 | 不会自动决定训练策略 |
 | SwanLab | 记录指标、参数、日志和实验链接 | 不负责训练或提供模型算力 |
 
-本地程序负责数据处理、训练控制、评估和上线决策；PyTRiO 负责执行远端
-计算；SwanLab 负责保存实验过程。三者是配合关系。
+工业模型的训练和推理在参赛容器内使用 CPU 完成；Qwen 决策通过平台模型网关
+调用。每轮还会保存本地 JSON 审计记录，SwanLab 在线记录由环境变量控制。
+
+## 训练与策略优化边界
+
+系统里有三个容易混淆的对象：
+
+| 对象 | 是否需要训练 | 当前实现 |
+| --- | --- | --- |
+| 工业模型 | 必须 | 成员 4 从平台父检查点续训，生成新候选 |
+| Harness 决策策略 | 必须实验优化 | 调整漂移阈值、提示词、动作规则、参数范围和上线门槛 |
+| Qwen 权重 | 默认不训练 | 直接调用平台 Qwen；是否进一步微调由实验结果决定 |
+
+每轮策略环路为：
+
+```text
+当前工业模型
+→ 成员 2 判断是否退化以及原因
+→ Qwen 根据诊断、历史和预算选择动作
+→ 成员 4 训练工业模型候选
+→ 成员 5 比较父模型和候选
+→ 采纳、保留或拒绝
+→ 结果写入状态，供下一轮使用
+```
+
+因此，代码完成不等于策略已经最优。接下来必须通过实验比较：
+
+- 始终不更新、每次更新和只在漂移后更新；
+- `finetune`、`retrain_full` 和 `retrain_recent`；
+- 不同漂移阈值和上线门槛；
+- 固定规则与 Qwen 决策；
+- 不同训练轮数、近期窗口、学习率、批大小、类别平衡/低 RUL 加权、SWA、
+  父模型 anchor 和特征增强。
+
+评价策略时不只看 Macro-F1 或 RMSE，还要看 CPU、Token、更新次数、最差批次、
+回滚能力和失败原因。Qwen 权重训练属于后续增强项，不应优先于完整平台实验。
+
+## 开源策略与工具来源
+
+本项目**不引入会替代官方 baseline 的新模型**；只借鉴开源训练策略、验证方法和
+调参工具。官方 `contest.cpu-mlp.v1` 的任务、特征路径和类别始终不变。组委会确认：
+不允许用全套数据从头训练另一套模型替代 baseline，但续训过程中的权重随机初始化，
+以及从父模型迁移保留权重的结构化剪枝是允许的。
+
+| 来源 | 用途 | 边界 |
+| --- | --- | --- |
+| **Optuna** | 学习率、epoch、窗口、batch、权重、SWA/anchor 开关的本地 HPO | 只在本地调参，镜像不依赖 |
+| **scikit-learn** `GroupKFold` / `TimeSeriesSplit` | B/C 按轴承/unit、A 按 batch 的分组/时间验证 | 只用于验证和选型，不把验证集并入梯度训练 |
+| **Avalanche / continual-learning**（EWC/replay/LwF） | 小新数据增量更新的思路；本实现用父模型 anchor（EWC-lite）+ replay | 库是 PyTorch；只借算法，不引入模型 |
+| **torch.optim.swa_utils** 的 SWA 思路 | 逐 epoch 权重平均，输出仍是单个 checkpoint | NumPy 实现，架构不变 |
+| **tsaug / 时间序列增强** | 对训练特征做 jitter/scale 增强 | 只扩训练行，不改输入 schema |
+| **C-MAPSS / XJTU-SY RUL 仓库** | 验证切分、NASA 非对称评分、RUL 误差分析 | 不搬 CNN/LSTM/Transformer 模型 |
+| **NASA PCoE scoring** | C 的 NASA 非对称评分和低 RUL 加权参考 | 只作报告/权重参考 |
+| **官方 contest_harness 1.0.5** | 协议、父检查点、状态和候选上传 | 版本固定 |
+
+开源模型（LSTM/CNN/Transformer、RandomForest/GBDT、集成模型）会改变模型结构
+或 checkpoint 格式，本项目**不直接使用**；只采纳它们的训练/验证策略。
+
+已实现的训练策略（全部从父模型续训）：
+
+- 结构化剪枝：从父模型迁移保留权重、Adam 状态和归一化统计，meta 记录 `migration`；作为候选由验证集决定是否采用；
+- 低学习率/批大小、全量/全局尾部/按组窗口候选；
+- A 的类别平衡加权；B/C 的低 RUL 加权（分组平衡权重可用，但本地对照实验更差，默认不启用）；
+- SWA 权重平均、父模型 anchor（EWC-lite）、replay；
+- 特征 jitter/scale 增强；
+- 平台没有 `meta` 时从 `id` 回退解析 bearing/unit/batch，用于分组验证和最差组审计；
+- 每个候选都记录最差绝对组及其相对父模型的变化（平台 worst 指标口径），并对最差组退化施加选择惩罚（0.5）；回归任务同时按成员5口径计算最差 256 行批次，选择分数加 0.2×最差批次改善；分组指标用 `np.bincount` 向量化，父模型验证预测每轮只算一次；
+- C 按成员4同口径计算 NASA 非对称分数（`exp(-d/13)-1` / `exp(d/10)-1`，指数裁剪到 ±50 后取**平均**），作为辅助指标参与门控（默认相对容差 2%），并写入轮次记录和 SwanLab；成员4 在逐 epoch/跨计划选择时也优先 gate-safe 候选；
+- C 的候选上限改为 8 epoch（验证曲线非单调：epoch 2 为 52.22，epoch 8 为 51.78），按“gate-safe 优先、再按 RMSE”选择，可用当前训练投影重拟合输入标准化；
+- 训练集行身份用 64 位截断哈希存 `rows.npz`，C 的状态从约 9.3 MB 降到约 1.1 MB；
+- SwanLab 0.10.5 作为运行时依赖打进镜像（与成员4分支一致）；比赛运行默认离线，只有 `SWANLAB_MODE=online` 时才上传；
+- 小新数据节奏：`<0.5%` no_update，`0.5%–5%` 1×1 + replay/anchor，`>5%` 或明显退化完整搜索。
+- 稳定轮探测：连续 3 轮 no_update 后给一次 1×1 探测；B 用最近 10% 尾部 1 epoch（实测 461.75→458.56），C 用 recent-selected 1 epoch，避免第 2–10 轮完全沿用第一轮模型。
+
+第 1 轮本地对照（平台行、无 `meta`）：B 的剪枝候选（24→8 隐藏单元，最近 50%，
+5 epoch）把平均 RMSE 从 `681.16` 降到 `459.76`，最差批次从 `1064.97` 降到
+`692.93`；C 的剪枝候选（32→24）得到 `52.24 / 153.83`，但平均不如权重-only
+的 `recent-selected`（`51.83 / 157.21`）。按组窗口 + 分组平衡权重在 B/C 都更差，
+因此不进默认组合。
 
 ## 开发环境基线
 
@@ -32,7 +153,7 @@
 - 项目管理：Git + 私有 GitHub 仓库
 - 代码编辑器：Visual Studio Code
 - 实验记录：SwanLab
-- 远端训练与推理：PyTRiO
+- Qwen 访问：平台模型网关；PyTRiO SDK 作为可选账户和调试工具
 - 支持 macOS、Windows 原生环境和 Windows + WSL2 开发
 - 不要求成员本地拥有 NVIDIA GPU
 
@@ -41,8 +162,8 @@
 
 ## Windows 兼容性
 
-模型的前向传播、反向传播和推理在 PyTRiO 云端执行，因此开发和运行 Harness
-不要求本地拥有 NVIDIA GPU。
+工业模型使用 NumPy 在参赛容器内运行，不需要 NVIDIA GPU。Qwen 由平台模型
+网关调用，Python 业务代码本身也没有 CUDA 依赖。
 
 需要保证兼容的是 Windows 成员本地运行的部分：
 
@@ -91,7 +212,7 @@ PowerShell，进入项目目录：
 cd zhixun-engine
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+python -m pip install --upgrade pip setuptools wheel
 ```
 
 确认解释器：
@@ -113,9 +234,9 @@ where.exe python
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 
-Windows 原生环境可以调用 PyTRiO 远端训练。正式提交前必须在组委会公布的
-基础镜像或运行环境中完成端到端验证；在官方说明发布前，不能推定评测环境
-一定是某个操作系统。
+Windows 原生环境可以运行 Python 测试和调用平台模型网关。正式 Docker 镜像
+必须按平台要求构建为 Linux/amd64；Windows 成员建议通过 WSL2 或 Linux 构建机
+完成镜像验收。
 
 ### 跨平台开发规则
 
@@ -167,13 +288,20 @@ flowchart LR
 │   ├── orchestrator.py    # 本地两阶段主循环
 │   ├── round_runner.py    # 官方一轮 train(rnd) 适配
 │   └── platform.py        # 平台适配器导出
+├── member2/               # 漂移诊断、信号和固定规则兜底
+├── member3/               # Qwen 决策、回复解析和严格参数校验
+├── member4/               # 工业模型续训和候选生成
+├── member5/               # 候选评测、上线门控和实验记录
 ├── app/harness.py         # 官方入口，复制为 /app/harness.py
 ├── contest_submission.py  # 官方选手模块 train / predict
-├── configs/               # 不含密钥的实验配置
+├── configs/
+│   ├── harness.full.json  # 正式全系统配置
+│   ├── harness.member*.json # 各模块独立调试配置
+│   └── dev/               # 本地开发覆盖配置
 ├── scripts/               # 启动、验证、打包脚本
 ├── tests/                 # 单元测试、协议测试与夹具
 ├── docs/                  # 接口契约、参考实现与规格
-├── contest-harness-sdk-1.0.2.tar.gz  # 官方 SDK 归档
+├── contest-harness-sdk-1.0.5.tar.gz  # 官方 SDK 归档
 ├── data/                  # 官方数据，不提交到 Git
 ├── Dockerfile
 └── pyproject.toml
@@ -199,7 +327,7 @@ macOS、Linux 或 WSL：
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
+python -m pip install --upgrade pip setuptools wheel
 ```
 
 确认当前使用的是项目环境：
@@ -216,55 +344,93 @@ Windows PowerShell 原生环境：
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+python -m pip install --upgrade pip setuptools wheel
 python --version
 where.exe python
 ```
 
 路径中应该包含 `.venv\Scripts\python.exe`。
 
-### 3. 安装当前平台依赖
-
-开发阶段的基础依赖为：
+### 3. 安装项目与官方 SDK
 
 ```bash
-python -m pip install swanlab pytrio jupyterlab ipykernel
+python -m pip install -e ".[dev]"
+python -m pip install ./contest-harness-sdk-1.0.5.tar.gz
 ```
 
-如项目后续提供 `requirements.txt` 或 `pyproject.toml`，应以锁定版本为准。
+本地单元测试不需要先登录 PyTRiO 或 SwanLab，也不会访问隐藏数据。
 
-### 4. 登录平台
-
-SwanLab：
+### 4. 运行全部测试
 
 ```bash
+python -m pytest -q
+```
+
+当前基线应为：
+
+```text
+305 passed, 9 skipped
+```
+
+只运行全系统接口和 A 包真实训练链路：
+
+```bash
+python -m pytest -q tests/test_full_system.py
+```
+
+该测试会组合成员 2–5，使用官方 A 包父检查点训练 1 个 epoch，比较父模型和
+候选模型，并验证候选被门控接纳。Qwen 回复由测试宿主模拟，不消耗额度。
+
+安装可选的真实 Qwen 依赖，并显式运行本地实测：
+
+```bash
+python -m pip install -e ".[live]"
+trio login
+python scripts/run_live_qwen_e2e.py --datasets B --rounds 10 --max-tokens 512
+```
+
+该脚本只有在本地已登录 PyTRIO 时才会调用真实
+`Qwen/Qwen3.8-27B`，不会写入API Key，也不会进入默认pytest。详细证据和限制
+见`docs/live-qwen-local-verification-20261126.md`。
+
+### 5. 检查官方镜像入口
+
+macOS、Linux 或 WSL：
+
+```bash
+CONTEST_CONFIG=configs/harness.full.json PYTHONPATH=. \
+  python app/harness.py describe
+```
+
+Windows PowerShell：
+
+```powershell
+$env:CONTEST_CONFIG = "configs/harness.full.json"
+$env:PYTHONPATH = "."
+python app/harness.py describe
+```
+
+应输出：
+
+```json
+{"protocol":"contest.harness.workspace.v2","model_access":"host_gateway_rpc","sdk":"contest_harness","sdk_version":"1.0.5","tasks":["classification","regression"]}
+```
+
+`train` 不能直接在空终端启动；平台必须通过 stdin 注入本轮 `start` 帧。
+
+### 6. 可选：连接实验平台
+
+只有需要在线实验记录或测试个人模型账号时才执行：
+
+```bash
+python -m pip install swanlab pytrio
 swanlab login
 swanlab verify
-```
-
-PyTRiO：
-
-```bash
 trio login
 ```
 
-API Key 只能保存在本地开发环境，禁止提交、截图或发送给他人。
-
-### 5. 验证环境
-
-SwanLab 连通性测试：
-
-```bash
-python swanlab_smoke_test.py
-```
-
-PyTRiO 只读连接测试：
-
-```bash
-python -c "import pytrio as trio; print(trio.ServiceClient().get_supported_models())"
-```
-
-连接测试不要提交训练任务，避免误消耗额度。
+API Key 只能保存在平台密钥栏或本地环境变量中，禁止提交、截图或发送给他人。
+镜像中的轮次记录默认离线；设置 `SWANLAB_MODE=online` 才会尝试上传 SwanLab。
 
 ## 团队协作
 
@@ -439,8 +605,8 @@ swanlab.finish()
 ```
 
 上面的 `train_one_step()` 和 `evaluate_current_model()` 只是接口示意，需要根据
-官方数据和评测 SDK 实现。如果使用 PyTRiO 进行远端训练，本地代码负责构造
-请求和控制流程，PyTRiO 执行远端计算，SwanLab 记录训练指标；三者不能混为一谈。
+官方数据和评测 SDK 实现。工业模型的训练和推理在本项目中由 NumPy CPU 执行；
+如果额外使用 PyTRiO，它只承担其他大模型训练或推理任务，不替代工业模型训练。
 
 每次实验至少记录以下内容：
 
@@ -463,21 +629,90 @@ swanlab.finish()
 - 在多个随机种子或稳定窗口中结果不出现明显退化。
 - 单位增益所消耗的算力、Token 和标注预算在限制内。
 - 新模型失败或超时时能够自动回滚到上一个稳定版本。
-- 所有训练、调整和评估过程均已写入 SwanLab。
+- 每轮都有本地 JSON 审计记录；需要在线验收时，SwanLab 状态为已提交。
 
 如果候选模型没有超过当前最佳版本，应保留原有模型并记录失败原因。不要删除
 失败实验记录，因为它们能说明技术路线选择和成本控制。
 
-## 当前开发顺序
+## 下一阶段团队行动计划
 
-1. 核对官方数据包与 Harness SDK 1.0.2 的版本、入口和平台规则。
-2. 跑通官方静态基线，保存基线分数和资源消耗。
-3. 建立数据适配层和可复现的评价流程。
-4. 实现漂移监测和诊断。
-5. 实现至少一条自动优化路径。
-6. 加入候选模型评估、上线和回滚机制。
-7. 在断网和资源限制下验证无人干预闭环。
-8. 按官方规范制作系统镜像和系统运行说明。
+代码接口已经完成，接下来重点是镜像、真实平台调用和实验证据。建议按以下顺序：
+
+### 第一步：合并后的基线验收
+
+1. 所有成员从最新 `main` 创建自己的新工作分支。
+2. 在空白虚拟环境重新执行安装和全部测试。
+3. 确认 `git status` 没有密钥、数据、checkpoint、SwanLab 日志或训练输出。
+4. 用同一个提交运行 `describe`，确认 SDK 版本和分类/回归任务声明一致。
+
+### 第二步：生成 Linux/amd64 镜像
+
+在一台有 Docker 的 Linux 或 WSL2 机器上：
+
+```bash
+bash scripts/build_image.sh zhixun-harness:0.1.0      # 把当前提交号写进镜像（--build-arg GIT_COMMIT）
+bash scripts/verify_image.sh zhixun-harness:0.1.0     # 5 步验收，第 5 步跑 tests/test_image.py
+docker save -o zhixun-harness-0.1.0.tar zhixun-harness:0.1.0
+```
+
+试运行镜像（第 3 轮强制验证一次回滚路径）用
+`HARNESS_CONFIG=/app/configs/harness.trial.json bash scripts/build_image.sh zhixun-harness:trial`，
+试运行要看的项目见 `docs/平台试运行清单.md`。
+
+镜像应使用非 root 用户运行，只依赖镜像内文件；不要把本地 `.env`、API Key、
+官方数据或训练产物打进镜像。上传文件必须是 `docker save` 生成的单个未压缩
+Linux/amd64 tar，而不是源码 ZIP。
+
+### 第三步：平台最小试运行
+
+先不要直接做十轮实验。第一轮只验证接口：
+
+1. 平台能启动镜像并完成 `describe`。
+2. 每轮只发生一次真实 Qwen 调用，并返回有效 `call_id`。
+3. 父检查点摘要校验通过。
+4. 状态上传、预测逐行输出和轮次记录正常。
+5. 即使选择 `no_update`，也必须提交真实模型调用回执和决策理由。
+
+最小试运行通过后，再做一次真实 `finetune` 或 `retrain_full`，检查候选上传、
+公开验证指标、门控结果、SwanLab 记录和下一轮父产物是否一致。
+
+### 第四步：A、B、C 三类任务分别验收
+
+每个数据包至少完成：
+
+1. 官方静态父模型评分。
+2. 不更新策略。
+3. 一次真实续训策略。
+4. 候选退化时保留父模型。
+5. 后续批次继续使用平台选中的父产物。
+
+不要根据 A 包的结论直接推定 B、C 也有相同收益；任务类型、指标方向和数据
+维度都从本轮 `rnd.task` 读取，不能用数据包字母写死。
+
+### 第五步：完成十轮闭环和证据
+
+平台当前按数据集进行多轮优化。团队应至少完成：
+
+- 三次“读取历史 → 实验 → 根据结果决定”的完整记录；
+- A/B/C 各类任务的指标、成本和失败原因；
+- 至少一个不更新、一个采纳、一个拒绝或回滚案例；
+- 每轮对应的本地 JSON、SwanLab 记录和模型调用回执；
+- 十轮结束后对平均指标、最差批次和累计成本的分析。
+
+正式提交前保留足够试运行次数，不要反复提交尚未修复的同一镜像。
+
+### 成员分工
+
+| 责任 | 下一步 |
+| --- | --- |
+| 成员 1 / 队长 | Linux/amd64 镜像、`describe`、协议测试、平台试运行和最终集成 |
+| 成员 2 | 标定 A/B/C 漂移阈值，整理每轮漂移证据和误报/漏报 |
+| 成员 3 | 验证真实 Qwen 调用、提示词、回退策略和决策审计 |
+| 成员 4 | 比较 `finetune`、近期窗口和全量续训，记录 F1/RMSE 与 CPU 成本 |
+| 成员 5 | 统一门控、SwanLab、混淆矩阵、轮次对比和最终验收表 |
+
+每完成一步都应通过 Pull Request 合并到 `main`，并在提交说明中写明实验编号、
+代码版本、数据版本、指标和结论。
 
 ## 镜像上传与失败排查
 
@@ -533,8 +768,9 @@ baseline，基于其中的训练代码和初始检查点进行修改与续训。
 
 请勿从头训练新模型冒充续训，也不要仅更改模型文件后缀、附带未使用的父检查
 点或补造数据元信息来通过校验。镜像应包含实际运行所需的代码和配置，并提供
-独立预测入口；当前模型产物须符合 `checkpoint.npz` 交付约定，产物总量不得
-超过 64 MiB。
+独立预测入口；当前模型产物须符合 `checkpoint.npz` 交付约定。旧版 SDK
+公告写的是 64 MiB；SDK 1.0.4 起改为分块上传，1.0.5 沿用，单候选/状态最多
+64 个文件、合计 512 MiB，具体以本轮 `rnd.limits` 为准。
 
 修正后请上传新镜像、保存新提交版本并重新发起试运行。请勿反复重跑尚未修复
 的不兼容版本。
@@ -545,13 +781,21 @@ baseline，基于其中的训练代码和初始检查点进行修改与续训。
 
 ## 选手 Harness SDK 接入
 
-> SDK 版本：`contest_harness 1.0.2` · 协议：`contest.harness.workspace.v2` ·
+> SDK 版本：`contest_harness 1.0.5` · 协议：`contest.harness.workspace.v2` ·
 > 提示词版本：`industrial-workspace-flexible-v3`
-> 本地资料：`contest-harness-sdk-1.0.2.txt`（使用说明，Markdown 内容）、
-> `contest-harness-sdk-1.0.2.tar.gz`（SDK 包）
+> 本地资料：`contest-harness-sdk-1.0.5.tar.gz`（SDK 包，内含
+> `HARNESS_SDK.md` 使用说明）
+
+镜像只安装并携带SDK 1.0.5。设计文档中的1.0.2/1.0.4内容仅用于记录升级历史，
+不是运行时依赖；仓库也不会保留1.0.2/1.0.4 Windows下载残留。SDK 1.0.5 会在
+stderr 记录状态保存请求/回执和轮次提交/确认；镜像不要混装 1.0.4 或更早版本。
 
 SDK 负责读取平台提示、公开数据和父模型，并让平台调用我们的镜像；评分、
 隐藏标签和计量由平台负责。SDK 不包含分数，也不替选手设计训练算法。
+
+系统镜像默认读取 `configs/harness.full.json`。它把成员二的漂移诊断、成员三的
+Qwen 决策、成员四的工业模型续训和成员五的评测门控组合成一条完整流水线。
+`harness.member2.json` 至 `harness.member5.json` 仅保留为各模块的调试配置。
 
 ### 提交里要有什么
 
@@ -669,8 +913,10 @@ with rnd.transport() as transport:
 `rnd.history()` 返回本数据集已完成的检查点记录，结束本轮时引用实际读过的
 `id`；记录可以是空的。
 
-候选从 `/workspace` 下的新目录提交，目录里只放普通文件，最多 64 个、合计
-64 MiB，至少声明一个检查点文件：
+候选从 `/workspace` 下的新目录提交，目录里只放普通文件。SDK 1.0.5 使用
+`chunked-v1` 分块上传：单个候选或状态最多 64 个文件、合计 512 MiB；每轮
+候选累计 1 GiB、状态累计 512 MiB，具体以 `rnd.limits` 为准。至少声明一个
+检查点文件：
 
 ```python
 submitted = rnd.submit_candidate(
@@ -730,6 +976,10 @@ rnd.finish(
 检查点文件；检查点路径见环境变量 `CONTEST_ARTIFACT_PATH`。平台还会设置
 `CONTEST_ARTIFACT_MANIFEST`、`CONTEST_PREDICTION_CONTEXT`、
 `CONTEST_DATASET_KEY` 和 `CONTEST_TASK`。
+
+官方预测入口必须同时拿到 `CONTEST_CONFIG` 和 `CONTEST_ARTIFACT_PATH`。
+缺少任一变量、artifact 不在 `/model` 内或不是普通文件时都会明确失败；不会再
+回退寻找 `/model/checkpoint.npz`，也不会退化为假预测器。
 
 预测没有 start 帧，stdin 第一行就是样本：
 
@@ -839,7 +1089,7 @@ python -m zhixun_harness.orchestrator \
 本地验证 `describe` 与 `predict`：
 
 ```bash
-pip install contest-harness-sdk-1.0.2.tar.gz
+pip install contest-harness-sdk-1.0.5.tar.gz
 PYTHONPATH=. python app/harness.py describe
 printf '%s\n' '{"task":"classification","inputs":{"x":1}}' \
   | PYTHONPATH=. python app/harness.py predict
@@ -852,11 +1102,13 @@ printf '%s\n' '{"task":"classification","inputs":{"x":1}}' \
 ### 构建镜像
 
 ```bash
-docker build -t zhixun-harness:0.1.0 .
+docker build --platform linux/amd64 -t zhixun-harness:0.1.0 .
+docker run --rm zhixun-harness:0.1.0 describe
 ```
 
 镜像内含官方 SDK、本包和 `contest_submission.py`，以非 root 用户运行，
-入口为 `python3 /app/harness.py`。
+入口为 `python3 /app/harness.py`，并默认设置
+`CONTEST_CONFIG=/app/configs/harness.full.json`。
 
 ### 假实现与真实实现的边界
 
@@ -868,8 +1120,8 @@ docker build -t zhixun-harness:0.1.0 .
 - 假评测返回常数指标；
 - 假预测返回合法但无意义的输出。
 
-它们只用于验证控制面，不代表分数。成员 2–5 按
-`docs/interface-contract.md` 替换对应实现即可，不需要改编排器。
+它们只用于验证控制面，不代表分数。正式的 `configs/harness.full.json`
+已经注册成员 2–5 的真实实现，不会加载这些假实现。
 
 ## 安全与合规
 
@@ -882,16 +1134,26 @@ docker build -t zhixun-harness:0.1.0 .
 
 ## 当前限制
 
-- SDK 与公开数据投影已明确，但隐藏集和评分细节仍以平台规则为准，因此算法
-  代码暂不锁定。
-- 镜像须用 `docker save` 导出为归档上传，模型产物须符合 `checkpoint.npz`
-  交付约定且总量不超过 64 MiB；CPU/内存限制和启动命令尚未公布。
-- PyTRiO 校选赛阶段没有官方额度，获取账号后不要随意提交训练任务。
-- macOS 或 Windows 本地环境只用于开发；正式评测使用组委会统一、离线的
-  运行环境，其操作系统、架构和镜像规范尚未在现有赛题规则中明确。
+- 本地已在 WSL 构建并验收 Linux/amd64 镜像；尚未上传平台导入，也未在正式评测环境试运行。
+- 本地测试使用模拟宿主返回 Qwen 决策；真实平台模型调用和回执尚未验收。
+- 隐藏集、正式评分细节和 10 轮稳定性仍以测评平台为准。
+- 镜像须用 `docker save` 导出为单个未压缩 Linux/amd64 tar。模型产物须符合
+  `checkpoint.npz` 交付约定；SDK 1.0.5 的分块上传上限以 `rnd.limits` 为准。
+- 正式评测沙箱约 2 CPU、4 GiB 内存；完整试运行按 SDK 1.0.5 文档为按需磁盘
+  沙箱（16 核最多 4 Pod / 8 核最多 6 Pod，32 GiB 内存，`/workspace` 22 GiB）。
+  成员 4 的成本估算需分别用真实运行数据标定。
+- SwanLab 在线上传需要本地或平台密钥；没有配置时只写本地 JSON，不应把本地
+  记录冒充为已上传的在线实验。
 
 ## 相关平台
 
 - [SwanLab](https://swanlab.cn/)
 - [PyTRiO](https://pytrio.com/)
 - [PyTRiO 文档](https://docs.pytrio.com/)
+
+## 成员5分支整合说明
+
+成员5分支已整合 xhc 的结构化剪枝、最差组/批次候选选择、C 题全量最多8个epoch和少量新数据训练节奏。
+稳定且无新数据时继续采用有界探测，每4轮允许1候选、1epoch，CPU至少剩余25%，连续2次实际探测未提升后冷却8轮。
+执行层校验探测资格、训练规模和父模型seed，退化与新增数据优先使用对应训练策略。
+行状态使用紧凑的 rows.npz，兼容历史 rows.json 和成员5的 Bloom 状态。Windows 原子写入保留有界重试。

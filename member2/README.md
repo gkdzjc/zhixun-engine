@@ -114,6 +114,14 @@ CPU 预算用完时，一律给 `no_update`。
 
 （这是官方 A 包上的真实输出，有删节。其中 0.714 和官方 `training.json` 里的验证成绩一致。）
 
+从 `member2-drift-v2` 起，`notes` 里还有三项：
+
+| 字段 | 含义 |
+|---|---|
+| `model_seed` | 当前父检查点的随机种子。成员 4 只接受这个种子续训，规则兜底直接用它 |
+| `new_fraction` | 训练数据里本轮新行的占比（按行 id 判定；没有新行标记时为 `null`） |
+| `update_hint` | 建议的 `adaptive_update` 搜索规模：有明显下降时用成员 4 的任务默认规模；没下降但预算充足时只搜 1 个候选、1 个 epoch；否则 `no_update`。训练器不支持 `adaptive_update` 时为 `null` |
+
 ## 跨轮状态（`members/drift/`）
 
 | 文件 | 内容 |
@@ -194,6 +202,67 @@ python -m member2.simulate --raw-dir "<…>/gas+sensor+array+drift+dataset/Datas
 python -m member2.simulate_rul --package cpu-c-guide-20261110-v1 --seeds 0 1 2 --mild 0.05 0.1
 ```
 
+## 与成员 4 的 `adaptive_update` 配合：策略对照实验（11/25）
+
+工具：`member2/compare.py`。每轮走真实组件：成员 2 诊断 → 决策 → 成员 4 `CandidateTrainer` → 成员 5 `EvaluationGate`，只有 Qwen 调用换成固定策略。数据流和前面标定用的一样（A：UCI 第 2–10 批；C：FD001→FD003→FD002→FD004），3 个种子，在隐藏的一半上计分。
+
+```bash
+python -m member2.compare --task A --raw-dir <UCI Dataset> --package cpu-a-guide-20261110-v1 --seeds 0 1 2
+python -m member2.compare --task C --package cpu-c-guide-20261110-v1 --seeds 0 1 2
+```
+
+结果在 `member2/results/compare_*.json`。主要数字（3 个种子的平均；A 是 Macro-F1，越高越好；C 是 RMSE，越低越好；CPU 是 9 轮训练和门控合计的秒数）：
+
+| 策略 | A 平均 | A 最差 | A CPU | C 平均 | C 最差 | C CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| 从不更新 | 0.433 | 0.191 | 0 | 76.10 | 107.6 | 0 |
+| 每轮 adaptive（成员 4 现有计划） | 0.926 | 0.812 | 1.9 | 64.63 | 82.4 | 1.3 |
+| 每轮 finetune（A 20 轮，C 15 轮） | 0.951 | 0.852 | 2.8 | **63.46** | 81.9 | 4.9 |
+| 成员 2 触发 + adaptive | 0.923 | 0.802 | 1.8 | 64.81 | 83.4 | 1.0 |
+| 成员 2 规则兜底（finetune/retrain_full） | **0.952** | 0.852 | 2.4 | 63.93 | **80.3** | 3.8 |
+| 每轮 adaptive，计划放宽到 A 20 / C 15 个 epoch | 0.940 | 0.804 | 3.4 | 63.83 | 82.2 | 3.3 |
+| 成员 2 触发 + 放宽后的 adaptive | 0.940 | 0.804 | 3.2 | 63.84 | 82.2 | 2.4 |
+
+结论：
+
+1. **成员 4 现有计划的 epoch 上限太低。** A 最多 5 个 epoch，C 最多 2 个。A 的三个种子都比固定 20 轮 finetune 低（平均 0.926 对 0.951）。把上限放宽到 A 20、C 15（实验里临时改，`--plan-epochs`），差距大部分消失。
+2. **训练很便宜。** 9 轮合计最多 5 CPU 秒，配置预算是 3600 秒。所以"少训几轮省算力"几乎换不来资源分，反而丢成绩。
+3. **阈值不用改。** C 上 5%/10%/15% 几乎没有差别。A 用 10% 变差（0.912），3% 和 5% 一样。保持 A 5%、C 10%、空闲轻量更新开启。
+4. **没下降的轮次做轻量搜索就够了。** "成员 2 触发 + 放宽后的 adaptive"在没下降的轮次只搜 1 个候选、1 个 epoch，成绩和每轮全量搜索一样（A 0.940 对 0.940，C 63.84 对 63.83），C 上 CPU 少约 27%，A 上差不多。这就是 `update_hint` 的依据。关掉空闲更新，C 上 CPU 再少约 40%，但 RMSE 高 0.2–0.5。
+5. **门控用同一份验证集的偏乐观程度不大。** 上线的候选，验证集提升和隐藏集提升接近：A 0.257 对 0.222，C 14.4 对 13.6。但 C 上 adaptive 每 9 轮有 1–2 次"验证集变好、隐藏集变差"的上线。种子 0 的逐轮记录里，9 次中有 8 次来自"最近 20% 数据"的计划：这个计划上线 35 次，8 次在隐藏集上变差；"全量 1 个 epoch"上线 18 次，只有 1 次变差。把 `min_delta` 提到 0.3 或 1.0 也没有改善（只在实验中试过，结果没有保存进仓库）。
+6. **修了一个兜底的 bug。** `decision_from_diagnosis` 原来固定 `seed: 1`，成员 4 要求和父检查点一致（官方都是 42），所以 Qwen 回复不合法、走规则兜底时，每轮训练都会报错。C 流上 9 轮全部失败、模型从不更新。现在从 `notes.model_seed` 取，缺省 42。
+
+## 给本地真实 Qwen 测试接上漂移数据流（11/26）
+
+队长的 `scripts/run_live_qwen_e2e.py` 每轮都用同一份公开数据，所以第 2–10 轮没有东西可反应。`member2/drift_stream.py` 在**不改这个脚本**的前提下，每轮开始前把这一轮的 `public_projection` 换成新的漂移批次：
+
+- **A**：官方检查点（用 UCI 第 1 批训练），然后依次是 UCI 第 2–10 批。
+- **C**：从半个 FD001 训练的模型出发，依次 FD001→FD003×2→FD002×3→FD004×3（按发动机切分）。官方 C 检查点已经见过全部四个子集，没有漂移可测。
+- **第 10 轮是「安静轮」**：没有新训练数据，验证集和第 9 轮相同，用来检查系统会不会选择不训练。
+
+每批数据随机分成公开训练、公开验证和隐藏三部分；训练数据逐轮累积，新行接在末尾。每轮结束后，在这一轮的隐藏数据上给当前父模型打分，并和一直不更新的初始模型对比。
+
+```bash
+# 真实 Qwen（PyTRIO，每轮 1 次调用）
+python -m member2.drift_stream --datasets A C --rounds 10 --uci-raw-dir <UCI Dataset 文件夹>
+# 离线演练：用脚本模拟的模型，照成员 2 的 update_hint 作答，不联网、不花钱
+python -m member2.drift_stream --datasets A C --rounds 10 --scripted-qwen --uci-raw-dir <UCI Dataset 文件夹>
+```
+
+输出在 `artifacts/drift-stream-<时间>/`：脚本自己的轮次记录，加上 `drift_stream.json`（每轮动作、门控结果、隐藏集成绩）。下面这次离线演练的结果在 `member2/results/drift_stream_scripted_seed0.json`。
+
+离线演练结果（种子 0，完整走 SDK 轮次协议 → 成员 2 → 模拟模型 → 成员 4 → 成员 5）：
+
+| | 隐藏集平均 | 不更新时 | 最差一轮 | 10 轮结果 |
+|---|---:|---:|---:|---|
+| A（Macro-F1） | 0.939 | 0.431 | 0.823 | 上线 9、不更新 1 |
+| C（RMSE） | 65.15 | 76.53 | 88.92 | 上线 6、回退 3、不更新 1 |
+
+这次也改了一条规则：**没有新训练数据、成绩也没下降时，不在每轮做轻量更新**。
+连续稳定 4 轮后允许一次 1 候选、1 epoch 的有限探测；只有实际进入训练的
+探测才计入失败次数，连续 2 次未提升后冷却 8 轮。本轮一旦出现退化或新增
+训练数据，就优先执行本轮训练，不再套用历史稳定探测。
+
 ## 局限
 
 - **B 任务（轴承）没有单独标定。** 官方数据只有 12 个轴承、3 种工况，按轴承划分公开集和隐藏集后，每段只剩一两个轴承，标定结果不可信。B 和 C 同属回归，暂时沿用 C 的阈值。
@@ -203,6 +272,7 @@ python -m member2.simulate_rul --package cpu-c-guide-20261110-v1 --seeds 0 1 2 -
 
 ## 测试
 
+- `tests/test_member2_adaptive.py`：9 项，包括安静轮不训练、模拟模型的作答规则、逐轮累积的数据投影，以及用离线模拟模型驱动队长的 live 脚本跑 3 轮。原有 5 项覆盖规则兜底用父检查点的种子、`notes` 新字段、`update_hint` 的规模、对照工具的策略选择，以及用官方 C 检查点跑两轮真实"训练器 + 门控"。
 - `tests/test_member2.py`：9 项，覆盖这几种情况：
   - 没有漂移；
   - 标签关系变了；
@@ -238,5 +308,5 @@ python -m member2.simulate_rul --package cpu-c-guide-20261110-v1 --seeds 0 1 2 -
 | `context.reference`、`context.active`、`context.round_index`、`context.dataset_key`、`context.gate`、`context.gateway` | 参考成绩、当前模型身份、轮次、任务、门控规则、平台模型调用 |
 | 按配置加载流水线 | `configs/harness.member2.json` 里的 `"pipeline": {"diagnose": "member2.drift:DriftDiagnoser", "decide": "member2.rules:RuleDecider"}` |
 
-`simulate.py`、`simulate_rul.py` 是开发用的重放脚本，用到了这些接口，要等成员 1 合并后才能运行。
+`simulate.py`、`simulate_rul.py`、`compare.py` 是开发用的重放脚本。`simulate.py` 原来依赖仓库里没有的 `scripts/build_stages_a_uci.py`，现在改用 `compare.read_uci_batch`。
 官方 `baselines` 代码：优先用成员 1 的 `zhixun_harness.official`；没有时，按 `vendor/baselines` 或环境变量 `ZHIXUN_BASELINES` 指向的目录查找。

@@ -44,9 +44,8 @@ from .rules import RuleDecider, decision_from_diagnosis
 
 
 def _read_batches(raw_dir: Path):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    import build_stages_a_uci as uci
-    return [uci.read_batch(raw_dir / f"batch{b}.dat", b) for b in range(1, 11)]
+    from .compare import read_uci_batch          # scripts/build_stages_a_uci.py is not in the repo
+    return [read_uci_batch(raw_dir / f"batch{b}.dat", b) for b in range(1, 11)]
 
 
 def _bundles(train_rows, val_rows, classes, round_index):

@@ -1,0 +1,40 @@
+{
+  "checks": [
+    {
+      "actual": 10,
+      "expected": 10,
+      "name": "minimum_rounds",
+      "passed": true
+    },
+    {
+      "actual": [
+        "adaptive_update",
+        "no_update"
+      ],
+      "expected": [],
+      "name": "required_actions",
+      "passed": true
+    },
+    {
+      "actual": [
+        "B"
+      ],
+      "expected": [],
+      "name": "required_datasets",
+      "passed": true
+    }
+  ],
+  "evidence_status": "pending",
+  "failures": [],
+  "record_count": 10,
+  "report": {
+    "csv": "artifacts/live-qwen-20261126-final-b10/B/acceptance/round-summary.csv",
+    "json": "artifacts/live-qwen-20261126-final-b10/B/acceptance/round-summary.json",
+    "markdown": "artifacts/live-qwen-20261126-final-b10/B/acceptance/round-summary.md",
+    "record_count": 10
+  },
+  "runtime_status": "pass",
+  "schema_version": "member5-offline-acceptance.v1",
+  "status": "pass",
+  "strict_evidence": false
+}

@@ -37,9 +37,9 @@ RECOMMENDATIONS = (
     "rollback",
     "investigate",
 )
-ACTIONS = ("no_update", "retrain_full", "retrain_recent", "finetune", "rollback")
+ACTIONS = ("no_update", "adaptive_update", "retrain_full", "retrain_recent", "finetune", "rollback")
 GATES = ("promote", "keep", "rollback")
-FINAL_ACTIONS = ("no_update", "promote", "keep", "rollback", "failed")
+FINAL_ACTIONS = ("no_update", "promote", "keep", "reject", "rollback", "failed")
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _MAX_DEPTH = 16
@@ -485,20 +485,34 @@ class Decision:
         _require_mapping(self.params, "params")
         allowed = {
             "no_update": set(),
+            "adaptive_update": {"max_candidates", "max_epochs", "seed"},
             "retrain_full": {"epochs", "learning_rate", "batch_size", "seed"},
             "retrain_recent": {"epochs", "learning_rate", "batch_size", "seed", "window_ratio"},
             "finetune": {"epochs", "learning_rate", "batch_size", "seed"},
-            "rollback": {"target_checkpoint_sha256"},
+            "rollback": {"target_artifact_id", "target_checkpoint_sha256"},
         }[self.action]
         unknown = set(self.params) - allowed
         if unknown:
             _fail("params", "unsupported parameter(s): " + ", ".join(sorted(unknown)))
+        if self.action == "adaptive_update":
+            for name in ("max_candidates", "max_epochs", "seed"):
+                if name not in self.params:
+                    _fail("params", f"adaptive_update requires {name}")
+            check_int(self.params["max_candidates"], "params.max_candidates", 1, 3)
+            check_int(self.params["max_epochs"], "params.max_epochs", 1, 20)
+            check_int(self.params["seed"], "params.seed", 0, 2**32 - 1)
         if "window_ratio" in self.params:
             ratio = check_number(self.params["window_ratio"], "params.window_ratio")
             if not 0 < ratio <= 1:
                 _fail("params.window_ratio", "must be in (0, 1]")
         if "target_checkpoint_sha256" in self.params:
             check_sha256(self.params["target_checkpoint_sha256"], "params.target_checkpoint_sha256")
+        if "target_artifact_id" in self.params:
+            check_id(self.params["target_artifact_id"], "params.target_artifact_id")
+        if self.action == "rollback" and not (
+            "target_artifact_id" in self.params or "target_checkpoint_sha256" in self.params
+        ):
+            _fail("params", "rollback requires target_artifact_id or target_checkpoint_sha256")
         check_text(self.rationale, "rationale")
         check_budget_map(self.estimated_cost, "estimated_cost")
         if not self.created_at:
