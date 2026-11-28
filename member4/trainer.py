@@ -879,6 +879,14 @@ class CandidateTrainer:
                     replay_fraction=float(plan.get("replay_fraction", 0.0)),
                     augment=plan.get("augment"),
                 )
+                if plan.get("input_refit"):
+                    # Member4's C plan refits the input scaler on the current
+                    # training projection; validation/hidden rows are never used.
+                    model.mean = np.asarray(train_x, dtype=np.float64).mean(axis=0)
+                    model.scale = np.asarray(train_x, dtype=np.float64).std(axis=0)
+                    model.scale[model.scale < 1e-12] = 1.0
+                    model.validate()
+                    trial["input_refit"] = True
                 sample_weight = self._sample_weights(
                     bundle, train_y, plan.get("weighting"), groups=train_groups
                 )
@@ -955,14 +963,18 @@ class CandidateTrainer:
                         else None
                     )
                     selection_score = float(mean_delta)
-                    if group_info is not None:
-                        selection_score -= worst_penalty * max(
-                            0.0, -float(group_info["worst_delta"])
-                        )
-                    if worst_batch is not None:
-                        selection_score += WORST_BATCH_BONUS * (
-                            parent_worst_batch - worst_batch
-                        )
+                    # C follows member4's rule: gate safety first, then the
+                    # primary RMSE.  The group/worst-batch adjustments are for
+                    # A/B and would otherwise suppress C's best epoch.
+                    if str(validation.task_id) != "C":
+                        if group_info is not None:
+                            selection_score -= worst_penalty * max(
+                                0.0, -float(group_info["worst_delta"])
+                            )
+                        if worst_batch is not None:
+                            selection_score += WORST_BATCH_BONUS * (
+                                parent_worst_batch - worst_batch
+                            )
                     if _prefer_candidate(
                         selection_score,
                         gate_safe,
@@ -1036,19 +1048,20 @@ class CandidateTrainer:
                         parent_predictions=parent_predictions,
                     )
                     swa_selection = float(swa_mean_delta)
-                    if swa_group is not None:
-                        swa_selection -= worst_penalty * max(
-                            0.0, -float(swa_group["worst_delta"])
-                        )
                     swa_worst_batch = (
                         _worst_batch_rmse(validation.targets, swa_predictions)
                         if parent_worst_batch is not None
                         else None
                     )
-                    if swa_worst_batch is not None:
-                        swa_selection += WORST_BATCH_BONUS * (
-                            parent_worst_batch - swa_worst_batch
-                        )
+                    if str(validation.task_id) != "C":
+                        if swa_group is not None:
+                            swa_selection -= worst_penalty * max(
+                                0.0, -float(swa_group["worst_delta"])
+                            )
+                        if swa_worst_batch is not None:
+                            swa_selection += WORST_BATCH_BONUS * (
+                                parent_worst_batch - swa_worst_batch
+                            )
                     trial["swa"] = {
                         "window": len(chosen),
                         "metrics": dict(swa_metrics),

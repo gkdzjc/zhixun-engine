@@ -50,18 +50,20 @@ POLICIES = {
         "metric_direction": "minimize",
         "allowed_actions": ("no_update", "adaptive_update"),
         "max_candidates": 3,
-        # Re-measured on the integrated code (member2.compare, C-MAPSS, 3 seeds x 10
-        # rounds): caps of 2 / 5 / 15 epochs gave RMSE 65.63 / 65.62 / 65.73 with the
-        # full search, so the cheaper cap stays for the default portfolio.
-        "max_epochs": 2,
+        # C's validation curve is non-monotone: on the platform-shaped rows, the
+        # recent-20% window reached RMSE 52.22 at epoch 2 but 51.78 at epoch 8,
+        # and full data reached 51.78 at epoch 7.  Selecting over up to 8 epochs
+        # (member4's cap) recovers that gain; early stopping would miss it.
+        "max_epochs": 8,
         "window_ratio": 0.2,
         "window_mode": "global",
         "weighting": "none",
         "guidance": (
-            "优先比较全局尾部近期数据1-2个epoch、结构化剪枝（32→24个隐藏单元，"
-            "从父模型迁移保留权重）、两轮SWA平均和全量1个epoch，以及低学习率/"
-            "低 RUL 加权/回放候选；同时审计最差unit的绝对RMSE。RMSE没有改善时"
-            "选择no_update。"
+            "优先比较全局尾部近期数据最多8个epoch（逐epoch选优）、结构化剪枝"
+            "（32→24个隐藏单元，从父模型迁移保留权重，最多4个epoch）、全量1个"
+            "epoch，以及低学习率/低 RUL 加权/回放候选；C 的候选可以用当前训练集"
+            "重新拟合输入标准化统计量。同时审计最差unit的绝对RMSE。RMSE没有改善"
+            "时选择no_update。"
         ),
     },
 }
@@ -241,7 +243,8 @@ def candidate_plans(
                 "action": "retrain_recent",
                 "window_ratio": window,
                 "window_mode": "global",
-                "max_epochs": min(2, max_epochs),
+                "max_epochs": min(8, max_epochs),
+                "input_refit": True,
             },
             {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
             # Averaging the two epochs gave the best local combination
@@ -287,14 +290,15 @@ def candidate_plans(
                 "augment": "jitter",
             },
         ]
-        # C's 32 hidden units tolerate a milder cut: 24 units with two epochs
-        # gave 52.24/153.83 (mean/worst batch) versus the parent's 52.87/163.96.
+        # C's 32 hidden units tolerate a milder cut: 24 units reached 51.87 at
+        # epoch 4 (from 52.24 at epoch 2), with the tail still better than the
+        # parent's 252,654 NASA score.
         plans.insert(1, {
             "name": "pruned-recent",
             "action": "retrain_recent",
             "window_ratio": window,
             "window_mode": "global",
-            "max_epochs": min(2, max_epochs),
+            "max_epochs": min(4, max_epochs),
             "transform": {"kind": "prune_hidden", "keep": 24, "ranking": "combined"},
             "worst_penalty": 0.25,
         })
