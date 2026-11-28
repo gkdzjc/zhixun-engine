@@ -60,7 +60,7 @@ POLICIES = {
         "weighting": "none",
         "guidance": (
             "优先比较全局尾部近期数据最多8个epoch（逐epoch选优）、结构化剪枝"
-            "（32→24个隐藏单元，从父模型迁移保留权重，最多4个epoch）、全量1个"
+            "（32→24个隐藏单元，从父模型迁移保留权重，最多4个epoch）、全量最多8个"
             "epoch，以及低学习率/低 RUL 加权/回放候选；C 的候选可以用当前训练集"
             "重新拟合输入标准化统计量。同时审计最差unit的绝对RMSE。RMSE没有改善"
             "时选择no_update。"
@@ -246,7 +246,16 @@ def candidate_plans(
                 "max_epochs": min(8, max_epochs),
                 "input_refit": True,
             },
-            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
+            # Member4's C primary: full data up to 8 epochs.  On the streamed
+            # projection (92,740 rows) this reached 51.718 at epoch 7, versus
+            # 52.087 for the old one-epoch full candidate and 52.389 for the
+            # recent window, so it wins in both full and reduced-data rounds.
+            {
+                "name": "full-selected",
+                "action": "retrain_full",
+                "max_epochs": min(8, max_epochs),
+                "input_refit": True,
+            },
             # Averaging the two epochs gave the best local combination
             # (mean 52.87 -> 51.83, worst unit FD004|179 132.84 -> 128.45);
             # per-group windows lost ~15 RMSE on the mean.
@@ -264,15 +273,6 @@ def candidate_plans(
                 "action": "retrain_recent",
                 "window_ratio": window,
                 "window_mode": "global",
-                "max_epochs": min(2, max_epochs),
-                "learning_rate": 0.001,
-                "weighting": "low_rul",
-                "swa": True,
-                "swa_window": 2,
-            },
-            {
-                "name": "full-selected",
-                "action": "retrain_full",
                 "max_epochs": min(2, max_epochs),
                 "learning_rate": 0.001,
                 "weighting": "low_rul",

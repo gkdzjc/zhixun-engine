@@ -78,7 +78,7 @@ def test_c_portfolio_puts_pruning_first():
     assert [plan["name"] for plan in plans] == [
         "recent-selected",
         "pruned-recent",
-        "full-short",
+        "full-selected",
     ]
 
 
