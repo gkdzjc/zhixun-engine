@@ -23,11 +23,12 @@
 `rows.validation`，`rows.new_known` 表示行差分是否可用。
 
 策略版本升级为 `member4-champion-challenger-v3`，决策提示升级为
-`member3-decision-v6`。
+`member3-decision-v7`。稳定空闲轮在探测未到期或 CPU 低于 25% 时只允许
+保持父模型或已验证回滚；探测回退也会保留合法的父模型 seed `0`。
 
 验证环境：Windows、Python 3.12.10、NumPy 1.26.4、pytest 9.2.0、SDK 1.0.5。
 
-- 主机全套 UTF-8 运行：286 passed、13 skipped、2 deselected。
+- 主机全套 UTF-8 运行：289 passed、13 skipped、2 deselected。
 - 镜像验收：12 passed，包含 A/B/C 预测、A/C 单轮、B/C 各 5 轮稳定探测、
   非 root、离线只读和 SIGTERM。
 - 跳过：12 项镜像验收在主机无 Docker 时跳过，1 项 Windows 符号链接权限测试；

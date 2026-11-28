@@ -12,7 +12,7 @@ from zhixun_harness.contracts import Decision, strict_json_loads
 from zhixun_harness.errors import DecisionError, FatalContractError
 from zhixun_harness.round_state import rollback_targets
 
-PROMPT_VERSION = "member3-decision-v6"
+PROMPT_VERSION = "member3-decision-v7"
 TRAIN_ACTIONS = {"adaptive_update", "finetune", "retrain_full", "retrain_recent"}
 PARAMS = {"epochs", "seed", "learning_rate", "batch_size"}
 ADAPTIVE_PARAMS = {"max_candidates", "max_epochs", "seed"}
@@ -193,6 +193,18 @@ class LLMDecider:
         value = status.get("cooldown_remaining") if isinstance(status, dict) else 0
         return value if type(value) is int and value > 0 else 0
 
+    def _probe_cpu_available(self, budget) -> bool:
+        policy = getattr(self.context, "training_policy", {}) or {}
+        try:
+            minimum = float(policy.get("probe_min_cpu_share", 0.25))
+        except (TypeError, ValueError):
+            return False
+        limit = (getattr(budget, "limits", {}) or {}).get("cpu_seconds")
+        remaining = budget.remaining().get("cpu_seconds")
+        if not limit or remaining is None:
+            return True
+        return remaining / float(limit) >= minimum
+
     def _allowed(self, notes, budget):
         # A trainer explicitly declares its executable actions. Missing trainer = read-only decisions.
         supported = set(getattr(self.context, "supported_actions", ("no_update",)))
@@ -208,10 +220,13 @@ class LLMDecider:
         if left is not None and left <= 0:
             return allowed
         stable_idle = self._stable_idle(notes)
-        if stable_idle and self._probe_cooldown(notes):
-            return allowed
-        if stable_idle and notes.get("probe_due") is True:
-            allowed.update(supported & {"adaptive_update"})
+        if stable_idle:
+            if (
+                notes.get("probe_due") is True
+                and not self._probe_cooldown(notes)
+                and self._probe_cpu_available(budget)
+            ):
+                allowed.update(supported & {"adaptive_update"})
             return allowed
         allowed.update(supported & TRAIN_ACTIONS)
         return allowed
@@ -290,6 +305,7 @@ class LLMDecider:
             "训练集参考成绩偏乐观；缺失信息不代表严重漂移。notes.update_hint 是本轮 adaptive_update 搜索规模的首选默认提示：明显退化时优先采用成员4任务对应的默认规模；没有下降且预算充足时，若提示为 1 个候选、1 个 epoch，通常做这次轻量更新；提示为 no_update、为空或无效时，不要编造搜索规模。epochs_hint 是普通训练轮数提示，不等于 adaptive_update 的 max_epochs。"
             "probe_due=true 时执行层只允许 adaptive_update，且 max_candidates=1、max_epochs=1；其他规模会被拒绝。"
             "probe_status.cooldown_remaining>0 表示连续实际探测未提升后的冷却期，稳定且无新数据时只允许 no_update 或已验证的回滚目标。"
+            "稳定且无新数据时，探测未到期或 CPU 低于探测阈值也只允许保持父模型或已验证的回滚目标。"
             "本轮出现 mild/severe 退化或新增训练数据时，probe_due 会被清除，必须优先按本轮训练需求处理。"
             "优先沿用 update_hint 的搜索规模，并结合近期历史、失败尝试与剩余预算作判断；有充分证据说明轻量更新无益时才拒绝。"
             "retrain_full 也必须从当前父检查点续训，不是重新初始化。"
@@ -349,12 +365,17 @@ class LLMDecider:
             if action == "retrain_recent" and (not finite(params.get("window_ratio")) or not 0 < params["window_ratio"] <= 1):
                 raise DecisionError("invalid window_ratio")
         stable_idle = self._stable_idle(notes)
-        if stable_idle and self._probe_cooldown(notes) and action in TRAIN_ACTIONS:
-            raise DecisionError("stable probe cooldown forbids training")
-        if stable_idle and notes.get("probe_due") is True:
-            if action in TRAIN_ACTIONS and action != "adaptive_update":
+        if stable_idle and action in TRAIN_ACTIONS:
+            probe_allowed = (
+                notes.get("probe_due") is True
+                and not self._probe_cooldown(notes)
+                and self._probe_cpu_available(budget)
+            )
+            if not probe_allowed:
+                raise DecisionError("stable idle round forbids training")
+            if action != "adaptive_update":
                 raise DecisionError("stable probe permits only adaptive_update")
-            if action == "adaptive_update":
+            else:
                 hint = self._valid_update_hint(notes.get("update_hint"))
                 if (
                     hint is None
@@ -516,12 +537,13 @@ class LLMDecider:
                 and hint is not None
                 and hint.get("action") == "adaptive_update"
             ):
+                parent_seed = self._valid_model_seed(notes.get("model_seed"))
                 proposed = {
                     "action": "adaptive_update",
                     "params": {
                         "max_candidates": hint["max_candidates"],
                         "max_epochs": hint["max_epochs"],
-                        "seed": self._valid_model_seed(notes.get("model_seed")) or 42,
+                        "seed": 42 if parent_seed is None else parent_seed,
                     },
                 }
             else:
