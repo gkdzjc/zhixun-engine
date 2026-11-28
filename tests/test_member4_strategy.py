@@ -147,7 +147,7 @@ def test_probe_is_one_bounded_search_and_can_be_disabled():
     assert POLICIES["A"]["probe_interval"] == 4
     assert POLICIES["C"]["probe_interval"] == 4
     assert POLICIES["C"]["probe_failure_limit"] == 2
-    assert POLICIES["C"]["probe_cooldown_rounds"] == 3
+    assert POLICIES["C"]["probe_cooldown_rounds"] == 8
     assert DriftDiagnoser._recommend(
         "none", {}, (), "at_activation", no_new_rows=True, probe_due=True
     )[0] == "finetune"
