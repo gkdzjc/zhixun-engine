@@ -250,16 +250,11 @@ def candidate_plans(
                 "max_epochs": min(8, max_epochs),
                 "input_refit": True,
             },
-            # Member4's C primary: full data up to 8 epochs.  On the streamed
-            # projection (92,740 rows) this reached 51.718 at epoch 7, versus
-            # 52.087 for the old one-epoch full candidate and 52.389 for the
-            # recent window, so it wins in both full and reduced-data rounds.
-            {
-                "name": "full-selected",
-                "action": "retrain_full",
-                "max_epochs": min(8, max_epochs),
-                "input_refit": True,
-            },
+            # The platform trial enforces a 180 s per-step timeout.  The full
+            # 8-epoch candidate reached 51.777 locally but pushed C's round-1
+            # CPU to ~120 s; the recent-20% 8-epoch candidate is 51.782 at ~83 s,
+            # so the cheaper one is the default and full data stays one epoch.
+            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
             # Averaging the two epochs gave the best local combination
             # (mean 52.87 -> 51.83, worst unit FD004|179 132.84 -> 128.45);
             # per-group windows lost ~15 RMSE on the mean.

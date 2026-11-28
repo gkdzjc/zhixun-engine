@@ -38,7 +38,7 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 | --- | --- | --- |
 | A | 全量1 epoch；全量最多20 epoch；类别平衡低学习率候选；可用时回放 | Macro-F1 |
 | B | 结构化剪枝候选（24→8 个隐藏单元，最近50%数据，最多5 epoch，带最差轴承惩罚）；最近30%的1/3 epoch 权重-only 候选；全量1 epoch；低学习率/低 RUL 加权/增强/回放候选 | RMSE |
-| C | 全局尾部最近20%最多8 epoch（逐 epoch 选优，可用当前训练集重拟合输入标准化）；结构化剪枝候选（32→24，最近20%，最多4 epoch）；全量最多8 epoch（member4 主候选）；低学习率/低 RUL 加权/增强/回放候选 | RMSE（gate-safe 优先） |
+| C | 全局尾部最近20%最多8 epoch（逐 epoch 选优，可用当前训练集重拟合输入标准化）；结构化剪枝候选（32→24，最近20%，最多4 epoch）；全量1 epoch；低学习率/低 RUL 加权/增强/回放候选 | RMSE（gate-safe 优先） |
 
 本地按轴承/unit 的对照实验（平台行、无 `meta`）：
 

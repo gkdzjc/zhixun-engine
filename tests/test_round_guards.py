@@ -15,7 +15,13 @@ from tests.test_round_protocol import PACKAGES, MemoryWriter, WorkspaceHost, bui
 from zhixun_harness.config import load_config
 from zhixun_harness.contracts import ActiveModel, Decision, Diagnosis, now_utc
 from zhixun_harness.errors import StageDataError
-from zhixun_harness.round_runner import WALL_RATIONALE, check_upload_limits, run_round
+from zhixun_harness.round_runner import (
+    DEFAULT_ROUND_WALL_SECONDS,
+    WALL_RATIONALE,
+    _round_wall_seconds,
+    check_upload_limits,
+    run_round,
+)
 from zhixun_harness.round_state import RoundContext
 
 
@@ -113,6 +119,13 @@ def test_check_upload_limits_rejects_oversized_upload(tmp_path):
             "candidate",
             {"artifact_bytes": 8, "candidate_upload_bytes_per_round": 8},
         )
+
+
+def test_missing_frame_wall_uses_a_precheck_safe_default():
+    assert DEFAULT_ROUND_WALL_SECONDS < 180
+    assert _round_wall_seconds(SimpleNamespace(wall_seconds=None)) == DEFAULT_ROUND_WALL_SECONDS
+    assert _round_wall_seconds(SimpleNamespace(wall_seconds=1800)) == 1800.0
+    assert _round_wall_seconds(SimpleNamespace(wall_seconds="bad")) == DEFAULT_ROUND_WALL_SECONDS
 
 
 def test_check_upload_limits_rejects_too_many_files(tmp_path):

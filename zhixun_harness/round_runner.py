@@ -38,6 +38,21 @@ from .official import import_baselines
 from .sources import WorkspaceV2Source
 from member5.record import write_round_record
 
+# The platform entry precheck caps one step at 180 s.  When the frame does not
+# carry a wall clock, keep the round below that cap so the precheck receives a
+# round_complete instead of a timeout.
+DEFAULT_ROUND_WALL_SECONDS = 120.0
+
+
+def _round_wall_seconds(rnd) -> float:
+    value = getattr(rnd, "wall_seconds", None)
+    if value is None:
+        return DEFAULT_ROUND_WALL_SECONDS
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_ROUND_WALL_SECONDS
+
 PREDICT_ARGV = ["python3", "/app/harness.py", "predict"]
 MAX_UPLOAD_FILES = 64
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
@@ -514,7 +529,7 @@ def _run(run, pipeline, evaluator) -> dict:
                                checkpoint_path=checkpoint_path,
                                reference=reference, new_rows=deltas["train"],
                                new_validation_rows=deltas.get("validation"), gateway=gateway, gate=gate,
-                               wall_seconds=getattr(rnd, "wall_seconds", None),
+                               wall_seconds=_round_wall_seconds(rnd),
                                limits=dict(getattr(rnd, "limits", {}) or {}),
                                lineage=lineage,
                                round_log=list(state.read("round-log.json", []) or [])[-8:])
