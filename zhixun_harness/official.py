@@ -26,7 +26,9 @@ def checkpoint_metrics(path, bundle) -> dict:
     model = import_baselines().model.Model.load(path)
     if model.meta["task"] != bundle.task_type:
         raise EvaluationError("checkpoint task mismatch")
-    predictions = model.predict(bundle.features)
+    from member4.conditioning import predict as condition_predict
+
+    predictions = condition_predict(model, bundle.features)
     if bundle.task_type == "classification":
         if list(bundle.classes) != model.meta["classes"]:
             raise EvaluationError("checkpoint class order mismatch")
@@ -86,4 +88,10 @@ class OfficialPredictor:
         model = _cached_model(package, path)
         if model.meta["task"] != sample.task:
             raise EvaluationError("prediction task mismatch")
+        if sample.task == "regression" and model.meta.get("condition_normalizer"):
+            from member4.conditioning import predict as condition_predict
+
+            values = package.data.flatten(sample.inputs)[1]
+            prediction = condition_predict(model, np.asarray([values], dtype=float))
+            return {"value": float(max(0.0, np.asarray(prediction).reshape(-1)[0]))}
         return package.predict.predict(model, sample.inputs)["outputs"]

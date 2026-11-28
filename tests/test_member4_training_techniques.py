@@ -95,14 +95,15 @@ def test_b_portfolio_keeps_the_platform_tested_core_and_pruning_optional():
     assert "pruned-recent" in [plan["name"] for plan in promoted]
 
 
-def test_c_portfolio_puts_full_input_refit_first():
-    # member2.compare C drift stream: 55.54 with full data first vs 58.0-59.4 recent first
+def test_c_portfolio_puts_condition_normalized_full_data_first():
     plans = candidate_plans("C", max_candidates=3, max_epochs=2)
     assert [plan["name"] for plan in plans] == [
+        "condition-full-selected",
         "full-selected",
-        "recent-selected",
         "pruned-recent",
     ]
+    assert plans[0]["condition_norm"] is True
+    assert plans[1]["input_refit"] is True
 
 
 def test_pruned_plan_audits_worst_group(monkeypatch):
@@ -175,10 +176,10 @@ def test_b_idle_probe_targets_the_recent_tail():
     assert plans[0]["max_epochs"] == 1
 
 
-def test_c_single_candidate_probe_uses_full_data_with_input_refit():
+def test_c_single_candidate_probe_uses_condition_normalized_full_data():
     plans = candidate_plans("C", max_candidates=1, max_epochs=1, new_fraction=0.0)
-    assert plans[0]["name"] == "full-selected"
-    assert plans[0]["input_refit"] is True
+    assert plans[0]["name"] == "condition-full-selected"
+    assert plans[0]["condition_norm"] is True
     assert plans[0]["max_epochs"] == 1
 
 

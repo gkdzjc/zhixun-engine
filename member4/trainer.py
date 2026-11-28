@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from member4 import conditioning
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
 from member4.strategy import POLICY_VERSION, should_stop_epoch, stable_round_streak
@@ -63,7 +64,7 @@ def _metric_scores(task_type, targets, predictions, classes) -> dict[str, float]
 
 
 def _validation_metrics(model, bundle) -> dict[str, float]:
-    predictions = model.predict(bundle.features)
+    predictions = conditioning.predict(model, bundle.features)
     metrics = _metric_scores(
         bundle.task_type,
         bundle.targets,
@@ -82,9 +83,9 @@ def _regression_group_deltas(candidate, parent, bundle, metric_name, direction,
     labels, codes = np.unique(groups, return_inverse=True)
     targets = np.asarray(bundle.targets, dtype=float).reshape(-1)
     if candidate_predictions is None:
-        candidate_predictions = candidate.predict(bundle.features)
+        candidate_predictions = conditioning.predict(candidate, bundle.features)
     if parent_predictions is None:
-        parent_predictions = parent.predict(bundle.features)
+        parent_predictions = conditioning.predict(parent, bundle.features)
     candidate_predictions = np.asarray(candidate_predictions, dtype=float).reshape(-1)
     parent_predictions = np.asarray(parent_predictions, dtype=float).reshape(-1)
     if candidate_predictions.shape != targets.shape or parent_predictions.shape != targets.shape:
@@ -146,9 +147,9 @@ def _group_deltas(candidate, parent, bundle, metric_name, direction,
         buckets.setdefault(str(value), []).append(index)
     targets = np.asarray(bundle.targets)
     if candidate_predictions is None:
-        candidate_predictions = candidate.predict(bundle.features)
+        candidate_predictions = conditioning.predict(candidate, bundle.features)
     if parent_predictions is None:
-        parent_predictions = parent.predict(bundle.features)
+        parent_predictions = conditioning.predict(parent, bundle.features)
     entries = []
     for group, positions in sorted(buckets.items()):
         indices = np.asarray(positions, dtype=np.int64)
@@ -456,6 +457,20 @@ class CandidateTrainer:
         except Exception:
             stats = {}
         hints = policy_hints(dataset_key, replay_available=replay is not None, strategy_stats=stats)
+        if (
+            str(dataset_key) == "C"
+            and getattr(self.context, "round_index", None) == 1
+        ):
+            hints["max_candidates"] = 1
+            hints["max_epochs"] = 4
+            hints["idle_max_candidates"] = 1
+            hints["idle_max_epochs"] = 4
+            hints["first_round_condition_normalization"] = True
+            hints["guidance"] = (
+                "第1轮只比较1个全量数据候选：使用当前样本settings识别工况，"
+                "按训练集分工况标准化21个传感器，再继续训练原32-hidden检查点，"
+                "最多4个epoch；不得使用发动机编号、循环号、历史窗口或验证集统计量。"
+            )
         hints["stable_rounds"] = stable_round_streak(getattr(self.context, "round_log", []) or [])
         hints["policy_version"] = POLICY_VERSION
         return hints
@@ -467,8 +482,9 @@ class CandidateTrainer:
             getattr(self.context, "dataset_key", "") == "C"
             and getattr(self.context, "round_index", None) == 1
         ):
-            # Restore the short full-data input-refit search used by 0.2.4.
-            return 1, min(2, max_epochs)
+            # The condition-normalized full-data candidate needs four epochs to
+            # cross the measured 10% public-validation threshold.
+            return 1, min(4, max_epochs)
         return max_candidates, max_epochs
 
     def estimate_training_cost(self, action, params):
@@ -833,7 +849,7 @@ class CandidateTrainer:
         parent_metrics = _validation_metrics(parent_model, validation)
         parent_score = float(parent_metrics[metric_name])
         # The parent never changes during the search, so predict it once.
-        parent_predictions = parent_model.predict(validation.features)
+        parent_predictions = conditioning.predict(parent_model, validation.features)
         parent_worst_batch = (
             _worst_batch_rmse(validation.targets, parent_predictions)
             if validation.task_type == "regression" and metric_name == "rmse"
@@ -903,6 +919,19 @@ class CandidateTrainer:
                     replay_fraction=float(plan.get("replay_fraction", 0.0)),
                     augment=plan.get("augment"),
                 )
+                if plan.get("condition_norm"):
+                    model.meta["condition_normalizer"] = (
+                        conditioning.fit_condition_normalizer(
+                            np.asarray(train_x, dtype=np.float64),
+                            clusters=int(plan.get("condition_clusters", 8)),
+                            seed=int(model.meta["seed"]),
+                        )
+                    )
+                    train_x = conditioning.model_inputs(model, train_x)
+                    trial["condition_norm"] = True
+                    trial["condition_clusters"] = int(
+                        plan.get("condition_clusters", 8)
+                    )
                 if plan.get("input_refit"):
                     # Member4's C plan refits the input scaler on the current
                     # training projection; validation/hidden rows are never used.
@@ -942,7 +971,7 @@ class CandidateTrainer:
                         snapshots.append(
                             {name: value.copy() for name, value in model.params.items()}
                         )
-                    predictions = model.predict(validation.features)
+                    predictions = conditioning.predict(model, validation.features)
                     metrics = _metric_scores(
                         validation.task_type,
                         validation.targets,
@@ -1050,7 +1079,9 @@ class CandidateTrainer:
                     swa_model = deepcopy(model)
                     swa_model.params = averaged
                     swa_model.validate()
-                    swa_predictions = swa_model.predict(validation.features)
+                    swa_predictions = conditioning.predict(
+                        swa_model, validation.features
+                    )
                     swa_metrics = _metric_scores(
                         validation.task_type,
                         validation.targets,

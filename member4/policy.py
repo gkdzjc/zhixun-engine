@@ -287,6 +287,14 @@ def candidate_plans(
         # the recent window first (0.2.6 / member5 38bf14b); on the platform 0.2.6's
         # C ended at 56.59, behind the static baseline's 56.23.
         plans = [
+            {
+                "name": "condition-full-selected",
+                "action": "retrain_full",
+                "max_epochs": min(4, max_epochs),
+                "learning_rate": 0.003,
+                "condition_norm": True,
+                "condition_clusters": 8,
+            },
             # Member4's C primary: full data up to 8 epochs.  On the streamed
             # projection (92,740 rows) this reached 51.718 at epoch 7, versus
             # 52.087 for the old one-epoch full candidate and 52.389 for the

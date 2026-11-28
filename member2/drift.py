@@ -32,6 +32,7 @@ import uuid
 import numpy as np
 
 from zhixun_harness.contracts import Diagnosis
+from member4 import conditioning
 from ._compat import import_baselines
 from member4.strategy import probe_status, stable_round_streak
 
@@ -134,7 +135,9 @@ class DriftDiagnoser:
         drop = sig.degradation(metric, task, reference, current)
         new_rows_score = None
         if model is not None and split == "old_vs_new_train" and y_new is not None and len(y_new):
-            new_rows_score = sig.metric_value(metric, task, y_new, model.predict(x_new), n_classes)
+            new_rows_score = sig.metric_value(
+                metric, task, y_new, conditioning.predict(model, x_new), n_classes
+            )
         drop_new = sig.degradation(metric, task, reference, new_rows_score)
         if current_source == "member2_validation":
             self.remember_first_seen(metric, current)
@@ -181,7 +184,8 @@ class DriftDiagnoser:
                 # permanent state.  Only a rise above every rate seen in earlier rounds is news.
                 seen = [h.get("clip_rate") for h in self._state("history.json", []) if h.get("clip_rate") is not None]
                 cov["clip_increase"] = cov["clip_rate"] - (max(seen) if seen else 0.0)
-                out_a, out_b = model.predict(a), model.predict(b)
+                out_a = conditioning.predict(model, a)
+                out_b = conditioning.predict(model, b)
                 if task == "classification":
                     cov["conf_drop"] = float(out_a.max(1).mean() - out_b.max(1).mean())
                 else:
@@ -338,7 +342,9 @@ class DriftDiagnoser:
         """Current model on this round's validation set: our own computation when the model
         is available (same code path as the reference), otherwise member 5's number."""
         if model is not None and x_val is not None and y_val is not None and len(y_val):
-            return sig.metric_value(metric, task, y_val, model.predict(x_val), n_classes), "member2_validation"
+            return sig.metric_value(
+                metric, task, y_val, conditioning.predict(model, x_val), n_classes
+            ), "member2_validation"
         if metric in current_eval:
             return float(current_eval[metric]), "current_eval"
         return None, "none"
@@ -417,7 +423,9 @@ class DriftDiagnoser:
                 continue
             try:
                 old = import_baselines().model.Model.load(path)
-                score = sig.metric_value(metric, task, y_val, old.predict(x_val), n_classes)
+                score = sig.metric_value(
+                    metric, task, y_val, conditioning.predict(old, x_val), n_classes
+                )
             except Exception:
                 continue
             if task == "classification":
@@ -515,7 +523,7 @@ def _metric_on(metric, task, model, x, y, n_classes):
     if len(x) > MAX_ROWS:
         idx = np.random.default_rng(1).choice(len(x), MAX_ROWS, replace=False)
         x, y = x[idx], np.asarray(y)[idx]
-    return sig.metric_value(metric, task, y, model.predict(x), n_classes)
+    return sig.metric_value(metric, task, y, conditioning.predict(model, x), n_classes)
 
 
 def _take(y, mask):
