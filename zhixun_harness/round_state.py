@@ -8,6 +8,8 @@ import re
 import time
 import numpy as np
 
+from zhixun_harness.fsutil import replace_with_retry
+
 # Keep enough time to upload the state/candidate and receive the platform ack.
 DEFAULT_WALL_RESERVE_SECONDS = 30.0
 ROW_STATE_SCHEMA = "row-bloom-v1"
@@ -35,7 +37,7 @@ class RoundState:
         path = self.root / name
         temporary = path.with_suffix(path.suffix + ".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
 
 
 @dataclass

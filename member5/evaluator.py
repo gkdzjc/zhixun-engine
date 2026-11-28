@@ -19,6 +19,7 @@ import numpy as np
 
 from zhixun_harness.contracts import ActiveModel, CandidateModel, Evaluation, StageBundle
 from zhixun_harness.errors import EvaluationError
+from zhixun_harness.fsutil import replace_with_retry
 from zhixun_harness.hashing import sha256_bytes
 from zhixun_harness.official import import_baselines
 from .metrics import evaluate_checkpoint_details
@@ -177,7 +178,7 @@ class EvaluationGate:
                 + "\n",
                 encoding="utf-8",
             )
-            os.replace(temporary, path)
+            replace_with_retry(temporary, path)
             _prune_state_audits(folder, "robustness-")
         except Exception:
             # Audit evidence must never hide the primary gate decision.
@@ -197,7 +198,7 @@ class EvaluationGate:
                 + "\n",
                 encoding="utf-8",
             )
-            os.replace(temporary, path)
+            replace_with_retry(temporary, path)
             _prune_state_audits(folder, "groups-")
         except Exception:
             pass
@@ -274,7 +275,7 @@ class EvaluationGate:
                     + "\n",
                     encoding="utf-8",
                 )
-                os.replace(temporary, path)
+                replace_with_retry(temporary, path)
                 if state_folder is not None and root == state_folder:
                     _prune_state_audits(root, "metrics-")
             except Exception:
