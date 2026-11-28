@@ -12,9 +12,6 @@ from zhixun_harness.fsutil import replace_with_retry
 
 # Keep enough time to upload the state/candidate and receive the platform ack.
 DEFAULT_WALL_RESERVE_SECONDS = 30.0
-ROW_STATE_SCHEMA = "row-bloom-v1"
-ROW_BLOOM_BITS = 1 << 24
-ROW_BLOOM_HASHES = 4
 
 
 class RoundState:
@@ -47,56 +44,56 @@ class RowDelta:
     previous_count: int
 
 
-def _new_bloom() -> bytearray:
-    return bytearray((ROW_BLOOM_BITS + 7) // 8)
+ROW_STATE_FILE = "rows.npz"
+LEGACY_ROW_STATE_FILE = "rows.json"
 
 
-def _bloom_positions(digest: bytes):
-    for index in range(ROW_BLOOM_HASHES):
-        start = index * 8
-        value = int.from_bytes(digest[start:start + 8], "big")
-        yield value % ROW_BLOOM_BITS
+def _row_digest(bundle, index) -> bytes:
+    """Hash the sample identity and content for exact and legacy membership."""
+    target = None if bundle.targets is None else np.asarray(bundle.targets[index]).tolist()
+    data = [bundle.ids[index], np.asarray(bundle.features[index]).tolist(), target]
+    digest = hashlib.sha256(
+        json.dumps(data, sort_keys=True, allow_nan=False).encode()
+    ).digest()
+    return digest
 
 
-def _bloom_contains(bits: bytearray, digest: bytes) -> bool:
-    return all(bits[position >> 3] & (1 << (position & 7)) for position in _bloom_positions(digest))
-
-
-def _bloom_add(bits: bytearray, digest: bytes):
-    for position in _bloom_positions(digest):
-        bits[position >> 3] |= 1 << (position & 7)
-
-
-def _bloom_from_entry(entry) -> tuple[bytearray, int]:
-    if isinstance(entry, dict) and entry.get("schema_version") == ROW_STATE_SCHEMA:
+def _load_row_hashes(state) -> dict:
+    path = state.root / ROW_STATE_FILE
+    previous: dict[str, np.ndarray] = {}
+    if path.is_file():
+        with np.load(path) as data:
+            for split in data.files:
+                previous[split] = np.asarray(data[split], dtype=np.uint64)
+        return previous
+    legacy = state.read(LEGACY_ROW_STATE_FILE, {}) or {}
+    if not isinstance(legacy, dict):
+        return previous
+    for split, values in legacy.items():
+        if not isinstance(values, list):
+            continue
         try:
-            bits = bytearray(base64.b64decode(entry["bits"], validate=True))
-        except (KeyError, TypeError, ValueError):
-            return _new_bloom(), 0
-        if len(bits) != (ROW_BLOOM_BITS + 7) // 8:
-            return _new_bloom(), 0
-        try:
-            count = max(0, int(entry.get("count", 0)))
+            previous[split] = np.asarray(
+                [int(str(value)[:16], 16) for value in values], dtype=np.uint64
+            )
         except (TypeError, ValueError):
-            count = 0
-        return bits, count
-    bits = _new_bloom()
-    values = entry if isinstance(entry, list) else []
-    for value in values:
-        if isinstance(value, str):
-            try:
-                _bloom_add(bits, bytes.fromhex(value))
-            except ValueError:
-                continue
-    return bits, len(values)
+            previous[split] = np.zeros(0, dtype=np.uint64)
+    return previous
 
 
-def _bloom_entry(bits: bytearray, count: int) -> dict:
-    return {
-        "schema_version": ROW_STATE_SCHEMA,
-        "bits": base64.b64encode(bits).decode("ascii"),
-        "count": int(count),
-    }
+def _write_row_hashes(state, previous: dict) -> None:
+    if not previous:
+        return
+    path = state.root / ROW_STATE_FILE
+    temporary = state.root / "rows.tmp.npz"
+    np.savez(
+        temporary,
+        **{split: np.asarray(values, dtype=np.uint64) for split, values in previous.items()},
+    )
+    replace_with_retry(temporary, path)
+    legacy = state.root / LEGACY_ROW_STATE_FILE
+    if legacy.is_file():
+        legacy.unlink()
 
 
 def track_rows(state, bundles):
@@ -105,34 +102,50 @@ def track_rows(state, bundles):
     Validation identities stay in a separate namespace; they never become training rows.
     State is scoped by dataset by the caller. No attempt to infer hidden labels.
     """
-    previous = state.read("rows.json", {})
-    if not isinstance(previous, dict):
-        previous = {}
-    persisted = {"schema_version": ROW_STATE_SCHEMA}
+    # Preserve membership from older member5 Bloom states while new rows use
+    # xhc's compact exact hashes. Full digests cannot be recovered from a Bloom.
+    bloom_state = state.read("rows-bloom.json", None)
+    if bloom_state is None:
+        legacy = state.read(LEGACY_ROW_STATE_FILE, {}) or {}
+        if isinstance(legacy, dict) and legacy.get("schema_version") == "row-bloom-v1":
+            bloom_state = legacy
+            state.write("rows-bloom.json", legacy)
+    previous = _load_row_hashes(state)
     result = {}
     for split, bundle in bundles.items():
         if bundle is None:
             continue
-        bloom, count = _bloom_from_entry(previous.get(split))
-        new_mask = []
-        for i, row in enumerate(bundle.features):
-            target = None if bundle.targets is None else np.asarray(bundle.targets[i]).tolist()
-            data = [bundle.ids[i], np.asarray(row).tolist(), target]
-            digest = hashlib.sha256(
-                json.dumps(data, sort_keys=True, allow_nan=False).encode("utf-8")
-            ).digest()
-            is_new = not _bloom_contains(bloom, digest)
-            new_mask.append(is_new)
-            if is_new:
-                _bloom_add(bloom, digest)
-                count += 1
-        result[split] = RowDelta(
-            np.asarray(new_mask, dtype=bool),
-            "id+content-bloom",
-            count,
+        seen = previous.get(split, np.zeros(0, dtype=np.uint64))
+        digests = [_row_digest(bundle, index) for index in range(len(bundle.features))]
+        keys = np.asarray(
+            [int.from_bytes(digest[:8], "big") for digest in digests],
+            dtype=np.uint64,
         )
-        persisted[split] = _bloom_entry(bloom, count)
-    state.write("rows.json", persisted)
+        if len(seen):
+            new_mask = ~np.isin(keys, seen)
+        else:
+            new_mask = np.ones(len(keys), dtype=bool)
+        if bloom_state:
+            entry = bloom_state.get(split, {})
+            if isinstance(entry, dict) and entry.get("schema_version") == "row-bloom-v1":
+                bits = base64.b64decode(entry["bits"], validate=True)
+                if len(bits) != (1 << 21):
+                    raise ValueError("invalid legacy row Bloom size")
+                for index, digest in enumerate(digests):
+                    positions = [
+                        int.from_bytes(digest[offset:offset + 8], "big") % (1 << 24)
+                        for offset in range(0, 32, 8)
+                    ]
+                    if all(bits[pos >> 3] & (1 << (pos & 7)) for pos in positions):
+                        new_mask[index] = False
+        # Repeated rows in one projection count as new only on first occurrence.
+        _, first_indices = np.unique(keys, return_index=True)
+        first_mask = np.zeros(len(keys), dtype=bool)
+        first_mask[first_indices] = True
+        new_mask &= first_mask
+        result[split] = RowDelta(new_mask, "id+content", int(len(seen)))
+        previous[split] = np.union1d(seen, keys)
+    _write_row_hashes(state, previous)
     return result
 
 

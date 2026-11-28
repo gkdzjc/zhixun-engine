@@ -63,6 +63,7 @@ def test_swanlab_runtime_is_installed_in_image():
     assert out == "ok"
 
 
+
 @pytest.mark.parametrize("key", ["A", "B", "C"])
 def test_predict_with_each_official_checkpoint(key):
     package = PACKAGES[key]

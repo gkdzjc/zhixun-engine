@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-POLICY_VERSION = "member4-champion-challenger-v3"
+POLICY_VERSION = "member4-champion-challenger-v4"
 _STABLE_FINALS = frozenset({"no_update", "keep", "reject"})
 _NO_PROMOTION_FINALS = frozenset({"keep", "reject"})
 
