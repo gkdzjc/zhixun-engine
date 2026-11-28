@@ -20,15 +20,18 @@ POLICIES = {
         "max_epochs": 20,
         "early_stop_min_epochs": 2,
         "early_stop_patience": 4,
-        "probe_interval": 0,
+        "probe_interval": 4,
         "probe_min_cpu_share": 0.25,
         "probe_max_candidates": 1,
         "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
         "idle_max_candidates": 1,
         "idle_max_epochs": 2,
         "guidance": (
             "比较全量1个epoch与最多20个epoch（逐epoch按验证集选最佳）；"
-            "性能没有下降且没有新数据时选择no_update。"
+            "没有新数据和退化时默认no_update；连续4轮稳定后允许一次"
+            "1候选1epoch探测，连续2次未提升后冷却8轮，探测仍须通过验证门控。"
         ),
     },
     "B": {
@@ -45,12 +48,14 @@ POLICIES = {
         "probe_min_cpu_share": 0.25,
         "probe_max_candidates": 1,
         "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
         "idle_max_candidates": 1,
         "idle_max_epochs": 1,
         "guidance": (
             "优先使用近期数据；可比较普通近期微调与全量短续训。"
-            "无退化时选择no_update；连续稳定后允许一次低成本探测，"
-            "历史同类训练失败时减少搜索。"
+            "无退化时默认no_update；连续4轮稳定后允许一次低成本探测，"
+            "连续2次未提升后冷却8轮，历史同类训练失败时减少搜索。"
         ),
     },
     "C": {
@@ -69,18 +74,21 @@ POLICIES = {
         "window_ratio": 0.2,
         "early_stop_min_epochs": 2,
         "early_stop_patience": 3,
-        # C has a high asymmetric-error risk on the current hidden projection.
-        # Keep the champion stable until a separate C safety experiment enables
-        # periodic probes.
-        "probe_interval": 0,
+        # C now uses the same bounded exploration policy as the other tasks:
+        # one candidate for one epoch, with the validation gate deciding whether
+        # it can replace the champion.
+        "probe_interval": 4,
         "probe_min_cpu_share": 0.25,
         "probe_max_candidates": 1,
         "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
         "idle_max_candidates": 1,
         "idle_max_epochs": 8,
         "guidance": (
             "优先全量数据续训，并只用当前训练集重新拟合输入标准化统计量，最多8个epoch；"
-            "RMSE没有改善或没有新数据时选择no_update。"
+            "RMSE没有改善或没有新数据时默认no_update；稳定4轮后允许一次"
+            "1候选1epoch探测，连续2次未提升后冷却8轮，仍由验证门控决定上线。"
         ),
     },
 }

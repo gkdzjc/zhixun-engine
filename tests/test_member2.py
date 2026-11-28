@@ -169,6 +169,17 @@ def test_budget_is_reported_and_respected(tmp_path):
     assert diag.budget_remaining["cpu_seconds"] == 0 and diag.budget_remaining["tokens"] == UNLIMITED
 
 
+def test_rows_report_separates_new_training_rows_from_validation_rows(tmp_path):
+    rng = np.random.default_rng(15)
+    x_old, y_old = _data(400, rng)
+    ckpt = _model(tmp_path, x_old, y_old)
+    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=np.empty((0, x_old.shape[1])),
+                   val=_data(125, rng))
+    _, diagnoser = _run(ctx, x_old, y_old)
+    rows = diagnoser.last_report["rows"]
+    assert diagnoser.last_report["split"] == "train_vs_validation"
+    assert rows == {"total": 400, "new": 0, "new_known": True, "validation": 125}
+
 def test_history_and_first_seen_reference_persist(tmp_path):
     rng = np.random.default_rng(6)
     x_old, y_old = _data(600, rng)

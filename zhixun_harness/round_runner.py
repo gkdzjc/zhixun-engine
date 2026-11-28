@@ -353,6 +353,9 @@ def _round_summary(rnd, diagnosis, decision, final_action, current, evaluation, 
         "drift_type": getattr(diagnosis, "drift_type", None),
         "severity": notes.get("severity"),
         "metric": notes.get("metric"),
+        "rows": notes.get("rows"),
+        "probe_due": bool(notes.get("probe_due", False)),
+        "stable_rounds": notes.get("stable_rounds", 0),
         "parent_metrics": {k: round(float(v), 6) for k, v in dict(current or {}).items()},
         "parent_artifact_id": str(rnd.parent.artifact_id),
     }
@@ -524,7 +527,7 @@ def _run(run, pipeline, evaluator) -> dict:
                                wall_seconds=getattr(rnd, "wall_seconds", None),
                                limits=dict(getattr(rnd, "limits", {}) or {}),
                                lineage=lineage,
-                               round_log=list(state.read("round-log.json", []) or [])[-8:],
+                               round_log=list(state.read("round-log.json", []) or [])[-ROUND_LOG_LIMIT:],
                                started_monotonic=round_started_monotonic)
         run.context = context
         pipeline.bind_round(context)

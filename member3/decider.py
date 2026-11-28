@@ -55,6 +55,7 @@ _DIAGNOSIS_KEYS = (
     "new_fraction",
     "rule",
     "probe_due",
+    "probe_status",
     "stable_rounds",
     "rollback_hint",
 )
@@ -230,6 +231,7 @@ class LLMDecider:
             "model_seed": model_seed,
             "probe_due": bool(notes.get("probe_due", False)),
             "stable_rounds": int(notes.get("stable_rounds", 0) or 0),
+            "probe_status": notes.get("probe_status"),
             "remaining_budget": budget.remaining(),
             "history_excerpt": clip_text(json.dumps(summaries, ensure_ascii=False, default=str), 2200),
             "allowed_actions": sorted(allowed),
@@ -256,6 +258,7 @@ class LLMDecider:
             "F1 越高越好，RMSE 越低越好。不要只根据漂移分数或 PSI 高就训练。"
             "训练集参考成绩偏乐观；缺失信息不代表严重漂移。notes.update_hint 是本轮 adaptive_update 搜索规模的首选默认提示：明显退化时优先采用成员4任务对应的默认规模；没有下降且预算充足时，若提示为 1 个候选、1 个 epoch，通常做这次轻量更新；提示为 no_update、为空或无效时，不要编造搜索规模。epochs_hint 是普通训练轮数提示，不等于 adaptive_update 的 max_epochs。"
             "probe_due=true 表示冠军模型已经连续稳定若干轮，允许一次低成本探测；优先使用 update_hint 给出的 1 个候选、1 个 epoch，并通过同一验证门控决定是否保留。"
+            "probe_status.cooldown_remaining>0 表示连续探测未提升后的冷却期，此时保持父模型；冷却结束后才可再次探测。"
             "优先沿用 update_hint 的搜索规模，并结合近期历史、失败尝试与剩余预算作判断；有充分证据说明轻量更新无益时才拒绝。"
             "retrain_full 也必须从当前父检查点续训，不是重新初始化。"
             "rollback_targets 只列出本数据集曾经上线过的模型及其上线时的成绩。成绩下降通常意味着新的漂移，续训一般比退回旧模型更好："

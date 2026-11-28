@@ -6,6 +6,7 @@ from member4.policy import POLICIES, candidate_plans
 from member4.strategy import (
     collapse_plan_prefixes,
     exploration_due,
+    probe_status,
     should_stop_epoch,
     stable_round_streak,
 )
@@ -26,6 +27,42 @@ def test_stable_streak_and_probe_budget():
     assert not exploration_due(policy, log[:2] + [{"action": "adaptive_update", "final_action": "promote"}])
 
 
+def test_probe_cooldown_after_repeated_nonpromotion():
+    policy = {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 3,
+    }
+    quiet = {"action": "no_update", "final_action": "no_update"}
+    failed = {"action": "adaptive_update", "final_action": "keep", "probe_due": True}
+    log = [failed, quiet, quiet, quiet, failed]
+    status = probe_status(policy, log, cpu_share_left=0.8)
+    assert not status["due"]
+    assert status["failed_probes"] == 2
+    assert status["cooldown_remaining"] == 3
+
+    status = probe_status(policy, log + [quiet, quiet], cpu_share_left=0.8)
+    assert not status["due"] and status["cooldown_remaining"] == 1
+    status = probe_status(policy, log + [quiet, quiet, quiet], cpu_share_left=0.8)
+    assert status["due"] and status["cooldown_remaining"] == 0
+
+
+def test_successful_probe_resets_cooldown_state():
+    policy = {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 3,
+    }
+    failed = {"action": "adaptive_update", "final_action": "reject", "probe_due": True}
+    promoted = {"action": "adaptive_update", "final_action": "promote", "probe_due": True}
+    quiet = {"action": "no_update", "final_action": "no_update"}
+    status = probe_status(policy, [failed, failed, promoted, quiet], cpu_share_left=0.8)
+    assert status["failed_probes"] == 0
+    assert not status["due"]
+
+
 def test_probe_is_one_bounded_search_and_can_be_disabled():
     ctx = SimpleNamespace(
         supported_actions=("no_update", "adaptive_update"),
@@ -38,7 +75,10 @@ def test_probe_is_one_bounded_search_and_can_be_disabled():
         "max_epochs": 1,
         "why": "stable champion: bounded periodic champion/challenger probe",
     }
-    assert POLICIES["C"]["probe_interval"] == 0
+    assert POLICIES["A"]["probe_interval"] == 4
+    assert POLICIES["C"]["probe_interval"] == 4
+    assert POLICIES["C"]["probe_failure_limit"] == 2
+    assert POLICIES["C"]["probe_cooldown_rounds"] == 8
     assert DriftDiagnoser._recommend(
         "none", {}, (), "at_activation", no_new_rows=True, probe_due=True
     )[0] == "finetune"

@@ -33,11 +33,11 @@ import numpy as np
 
 from zhixun_harness.contracts import Diagnosis
 from ._compat import import_baselines
-from member4.strategy import exploration_due
+from member4.strategy import probe_status
 
 from . import signals as sig
 
-VERSION = "member2-drift-v3"
+VERSION = "member2-drift-v4"
 MAX_ROWS = 50_000          # per side for distribution tests (C has 113k training rows)
 HISTORY_KEEP = 30
 UNLIMITED = 1e15           # Diagnosis.budget_remaining must be numbers; None limit -> this
@@ -224,13 +224,15 @@ class DriftDiagnoser:
         cpu_share_left = None if not cpu_limit else remaining["cpu_seconds"] / cpu_limit
         no_new_rows = mask is not None and len(mask) == len(x) and not mask.any()
         strategy_policy = getattr(ctx, "training_policy", {}) or {}
-        probe_due = exploration_due(
+        probe = probe_status(
             strategy_policy,
             getattr(ctx, "round_log", []) or [],
             cpu_share_left=cpu_share_left,
         )
+        probe_due = probe["due"]
         recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left,
-                                                      no_new_rows=no_new_rows, probe_due=probe_due)
+                                                      no_new_rows=no_new_rows, probe_due=probe_due,
+                                                      probe_reason=probe["reason"])
         rollback_hint = self._rollback_hint(metric, task, model, current, x_val, y_val, n_classes)
         if rollback_hint is not None:
             # Measured on the UCI / C-MAPSS streams: replacing training by a rollback lost
@@ -255,14 +257,20 @@ class DriftDiagnoser:
             "reference": _r(reference), "reference_src": ref_source, "perf_drop": _r(drop),
             "new_rows_score": _r(new_rows_score), "new_rows_drop": _r(drop_new),
             "severity": severity, "split": split,
-            "rows": {"total": int(len(x)), "new": int(len(x_new)) if x_new is not None else 0},
+            "rows": {
+                "total": int(len(x)),
+                "new": int(mask.sum()) if mask is not None and len(mask) == len(x) else 0,
+                "new_known": bool(mask is not None and len(mask) == len(x)),
+                "validation": int(len(x_val)) if x_val is not None else 0,
+            },
             "signals": {k: (_r(v) if isinstance(v, float) else v) for k, v in cov.items()},
             "top_features": top, "rule": why, "epochs_hint": epochs,
             "model_seed": _model_seed(model),
             "new_fraction": (_r(float(mask.mean())) if split == "old_vs_new_train"
                              else 0.0 if no_new_rows else None),
+            "probe_status": probe,
             "probe_due": probe_due,
-            "stable_rounds": strategy_policy.get("stable_rounds", 0),
+            "stable_rounds": probe["stable_rounds"],
             "update_hint": _update_hint(severity, recommendation, ctx, cpu_share_left, probe=probe_due),
             "baseline_round": baseline_round,
             "rollback_hint": rollback_hint,
@@ -337,14 +345,14 @@ class DriftDiagnoser:
 
     @staticmethod
     def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None, no_new_rows=False,
-                   probe_due=False):
+                   probe_due=False, probe_reason="probe not due"):
         if "cpu_seconds" in exhausted:
             return "no_update", 0, "CPU 预算已用完，保持当前模型"
         if severity == "none" and no_new_rows:
             if probe_due:
-                return "finetune", 1, "稳定冠军连续多轮未更新；执行一次受预算限制的低成本探测"
+                return "finetune", 1, "没有新增训练数据且成绩未降；稳定探测到期，在预算内执行1候选1epoch探测，由验证门控决定是否上线"
             # nothing new to learn: retraining on the same rows only re-rolls validation noise
-            return "no_update", 0, "本轮没有新的训练数据，成绩也没有下降，不训练"
+            return "no_update", 0, f"本轮没有新的训练数据且成绩未降；暂不探测（{probe_reason}）"
         if severity == "severe":
             return "retrain_full", EPOCHS_HINT["severe"], "成绩明显下降（超过严重阈值），用全部数据续训"
         if severity == "mild":
