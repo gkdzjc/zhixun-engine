@@ -395,7 +395,10 @@ def test_policy_hints_are_task_specific():
     assert trainer.policy_hints("C")["max_epochs"] == 20
     assert (
         trainer.policy_hints("A")["policy_version"]
-        == trainer.policy_hints("B")["policy_version"]
+        == "member4-gas-block-champion-challenger-v5"
+    )
+    assert (
+        trainer.policy_hints("B")["policy_version"]
         == "member4-champion-challenger-v4"
     )
     assert (

@@ -8,6 +8,10 @@ import numpy as np
 VERSION = "condition-sensor-scaling-v1"
 SETTINGS_START = 21
 FEATURE_COUNT = 24
+A_BLOCK_VERSION = "gas-sensor-block-l2-v1"
+A_FEATURE_COUNT = 128
+A_BLOCKS = 16
+A_BLOCK_SIZE = 8
 
 
 def _kmeans(settings: np.ndarray, clusters: int, seed: int = 42):
@@ -98,9 +102,14 @@ def fit_condition_normalizer(
 
 
 def model_inputs(model, features: np.ndarray) -> np.ndarray:
-    """Map raw C inputs into the parent model's existing normalized input space."""
+    """Map raw inputs into the parent model's existing normalized input space."""
 
     x = np.asarray(features, dtype=np.float64)
+    if (
+        (getattr(model, "meta", {}) or {}).get("gas_sensor_normalizer")
+        or {}
+    ).get("version") == A_BLOCK_VERSION:
+        return gas_sensor_model_inputs(model, x)
     normalizer = (getattr(model, "meta", {}) or {}).get("condition_normalizer")
     if not isinstance(normalizer, dict) or normalizer.get("version") != VERSION:
         return x
@@ -137,6 +146,42 @@ def model_inputs(model, features: np.ndarray) -> np.ndarray:
 
     # Model.predict/model.fit normalize by subtracting mean and dividing by scale.
     # This inverse mapping makes that unchanged parent state consume ``transformed``.
+    return (
+        np.asarray(model.mean, dtype=np.float64)
+        + np.asarray(model.scale, dtype=np.float64) * transformed
+    )
+
+
+def fit_gas_sensor_normalizer(features: np.ndarray) -> dict:
+    """Describe the fixed 16x8 sensor layout without fitting validation data."""
+
+    x = np.asarray(features, dtype=np.float64)
+    if x.ndim != 2 or x.shape[1] != A_FEATURE_COUNT:
+        raise ValueError("gas sensor normalization requires 128 input features")
+    return {
+        "version": A_BLOCK_VERSION,
+        "feature_count": A_FEATURE_COUNT,
+        "blocks": A_BLOCKS,
+        "block_size": A_BLOCK_SIZE,
+    }
+
+
+def gas_sensor_model_inputs(model, features: np.ndarray) -> np.ndarray:
+    """L2-normalize each official eight-feature sensor block per sample."""
+
+    x = np.asarray(features, dtype=np.float64)
+    normalizer = (getattr(model, "meta", {}) or {}).get("gas_sensor_normalizer")
+    if not isinstance(normalizer, dict) or normalizer.get("version") != A_BLOCK_VERSION:
+        return x
+    if x.ndim != 2 or x.shape[1] != A_FEATURE_COUNT:
+        raise ValueError("gas sensor normalization requires 128 input features")
+    transformed = (
+        x - np.asarray(model.mean, dtype=np.float64)
+    ) / np.asarray(model.scale, dtype=np.float64)
+    blocks = transformed.reshape(len(x), A_BLOCKS, A_BLOCK_SIZE)
+    norms = np.linalg.norm(blocks, axis=2, keepdims=True)
+    blocks = blocks / np.maximum(norms, 1e-8)
+    transformed = blocks.reshape(len(x), A_FEATURE_COUNT)
     return (
         np.asarray(model.mean, dtype=np.float64)
         + np.asarray(model.scale, dtype=np.float64) * transformed

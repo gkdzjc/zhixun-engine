@@ -36,8 +36,9 @@ POLICIES = {
         "window_mode": "global",
         "weighting": "class_balance",
         "guidance": (
-            "比较全量1个epoch、最多20个epoch，以及类别平衡的低学习率候选；"
-            "性能没有下降且没有新数据时选择no_update。"
+            "优先比较16个官方传感器块各自8维L2归一化的全量续训候选，"
+            "再比较普通全量1/20 epoch和类别平衡低学习率候选；所有候选保持"
+            "128→32→6 MLP与父检查点。性能没有下降且没有新数据时选择no_update。"
         ),
     },
     "B": {
@@ -163,6 +164,16 @@ def candidate_plans(
     new_fraction = min(1.0, max(0.0, float(new_fraction)))
     if key == "A":
         plans = [
+            {
+                "name": "gas-block-l2-selected",
+                "action": "retrain_full",
+                "max_epochs": min(20, max_epochs),
+                "learning_rate": 0.005,
+                "batch_size": 32,
+                "gas_block_norm": True,
+                "early_stop_min_epochs": 20,
+                "early_stop_patience": 20,
+            },
             {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
             {"name": "full-selected", "action": "retrain_full", "max_epochs": min(20, max_epochs)},
             {

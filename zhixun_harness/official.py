@@ -92,6 +92,24 @@ class OfficialPredictor:
         model = _cached_model(package, path)
         if model.meta["task"] != sample.task:
             raise EvaluationError("prediction task mismatch")
+        if (
+            sample.task == "classification"
+            and model.meta.get("gas_sensor_normalizer")
+        ):
+            from member4.conditioning import predict as condition_predict
+
+            values = package.data.flatten(sample.inputs)[1]
+            probabilities = condition_predict(
+                model,
+                np.asarray([values], dtype=float),
+            )[0]
+            return [
+                {
+                    "label": label,
+                    "score": float(score),
+                }
+                for label, score in zip(model.meta["classes"], probabilities)
+            ]
         if sample.task == "regression" and model.meta.get("condition_normalizer"):
             from member4.conditioning import predict as condition_predict
 

@@ -36,7 +36,7 @@ train_candidate(bundle, decision, active, budget) -> CandidateModel | None
 
 | 任务 | 候选计划 | 选择指标 |
 | --- | --- | --- |
-| A | 全量1 epoch；全量最多20 epoch；类别平衡低学习率候选；可用时回放 | Macro-F1 |
+| A | 16×8 传感器块 L2 归一化全量续训优先；普通全量1/20 epoch 和类别平衡低学习率候选 | Macro-F1 |
 | B | 结构化剪枝候选（24→8 个隐藏单元，最近50%数据，最多5 epoch，带最差轴承惩罚）；最近30%的1/3 epoch 权重-only 候选；全量1 epoch；低学习率/低 RUL 加权/增强/回放候选 | RMSE |
 | C | 末期主候选：公开训练集 RUL≤300，6 工况归一化，传感器 z 裁剪±2.5，最多20 epoch，并在 RUL≤200 的验证视图选优与门控；完整生命周期 RMSE 不得高于父模型 | 末期 RMSE（gate-safe 优先） |
 

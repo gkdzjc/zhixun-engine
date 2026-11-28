@@ -16,6 +16,7 @@ from member4 import conditioning
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
 from member4.strategy import (
+    A_GAS_BLOCK_POLICY_VERSION,
     C_LATE_LIFE_POLICY_VERSION,
     POLICY_VERSION,
     should_stop_epoch,
@@ -485,11 +486,10 @@ class CandidateTrainer:
                 "完整生命周期RMSE不得高于父模型。"
             )
         hints["stable_rounds"] = stable_round_streak(getattr(self.context, "round_log", []) or [])
-        hints["policy_version"] = (
-            C_LATE_LIFE_POLICY_VERSION
-            if str(dataset_key) == "C"
-            else POLICY_VERSION
-        )
+        hints["policy_version"] = {
+            "A": A_GAS_BLOCK_POLICY_VERSION,
+            "C": C_LATE_LIFE_POLICY_VERSION,
+        }.get(str(dataset_key), POLICY_VERSION)
         return hints
 
     def _adaptive_search_limits(self, params):
@@ -967,6 +967,14 @@ class CandidateTrainer:
                     trial["condition_sensor_clip"] = float(
                         plan.get("condition_sensor_clip", 0.0)
                     )
+                if plan.get("gas_block_norm"):
+                    model.meta["gas_sensor_normalizer"] = (
+                        conditioning.fit_gas_sensor_normalizer(
+                            np.asarray(train_x, dtype=np.float64)
+                        )
+                    )
+                    train_x = conditioning.gas_sensor_model_inputs(model, train_x)
+                    trial["gas_block_norm"] = True
                 if plan.get("max_training_rul") is not None:
                     max_training_rul = int(plan["max_training_rul"])
                     selected = train_y <= max_training_rul
@@ -996,8 +1004,18 @@ class CandidateTrainer:
                 snapshots = []
                 trial["training_rows"] = int(len(train_x))
                 policy = POLICIES.get(str(bundle.task_id), {})
-                patience = int(policy.get("early_stop_patience", 2))
-                min_epochs = int(policy.get("early_stop_min_epochs", 1))
+                patience = int(
+                    plan.get(
+                        "early_stop_patience",
+                        policy.get("early_stop_patience", 2),
+                    )
+                )
+                min_epochs = int(
+                    plan.get(
+                        "early_stop_min_epochs",
+                        policy.get("early_stop_min_epochs", 1),
+                    )
+                )
                 for key in ("window_mode", "learning_rate", "batch_size", "weighting",
                             "swa", "anchor_lambda", "augment"):
                     if key in plan:
