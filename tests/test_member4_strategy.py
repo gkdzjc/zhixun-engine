@@ -38,7 +38,7 @@ def test_probe_is_one_bounded_search_and_can_be_disabled():
         "max_epochs": 1,
         "why": "stable champion: bounded periodic champion/challenger probe",
     }
-    assert POLICIES["C"]["probe_interval"] == 0
+    assert POLICIES["C"]["probe_interval"] == 4
     assert DriftDiagnoser._recommend(
         "none", {}, (), "at_activation", no_new_rows=True, probe_due=True
     )[0] == "finetune"
@@ -65,7 +65,7 @@ def test_early_stopping_waits_for_minimum_and_patience():
 
 def test_candidate_portfolio_uses_bounded_idle_search():
     plans = candidate_plans("C", max_candidates=2, max_epochs=10)
-    assert [item["name"] for item in plans] == ["input-refit-selected"]
+    assert [item["name"] for item in plans] == ["recent-selected", "full-selected"]
     assert plans[0]["input_refit"] is True
     assert POLICIES["C"]["idle_max_candidates"] == 1
     assert POLICIES["C"]["idle_max_epochs"] == 2

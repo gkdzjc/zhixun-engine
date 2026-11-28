@@ -274,7 +274,6 @@ def test_rows_state_is_bounded_bloom_and_detects_new_rows(tmp_path):
     assert len(payload["train"]["bits"]) > 0
     assert (tmp_path / "rows.json").stat().st_size < 6 * 1024 * 1024
 
-
 def test_configs_and_missing_trainer_are_explicit():
     config = load_config("configs/harness.member3.json")
     pipeline = build_pipeline(config, Gateway())

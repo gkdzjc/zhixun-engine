@@ -14,6 +14,7 @@ round state.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 
 POLICY_VERSION = "member4-champion-challenger-v1"
@@ -91,11 +92,10 @@ def collapse_plan_prefixes(plans: Iterable[Mapping]) -> list[dict]:
 
 
 def _plan_identity(plan: Mapping) -> tuple:
-    return (
-        plan.get("action"),
-        plan.get("window_ratio"),
-        plan.get("data_mode", "recent"),
-        plan.get("replay_fraction", 0.0),
+    return tuple(
+        (key, json.dumps(value, sort_keys=True))
+        for key, value in sorted(plan.items())
+        if key not in {"name", "max_epochs", "worst_penalty"}
     )
 
 
