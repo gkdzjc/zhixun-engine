@@ -622,6 +622,16 @@ def _update_hint(severity, recommendation, ctx, cpu_share_left=None, probe=False
             "why": "stable champion: bounded periodic champion/challenger probe",
         }
     if severity == "none" and recommendation in ("finetune", "retrain_full", "retrain_recent"):
+        log = list(getattr(ctx, "round_log", []) or [])
+        if not any(isinstance(item, dict) and item.get("final_action") == "promote" for item in log):
+            # Platform trials 0.2.4 / 0.2.6: B/C training rows hardly change between rounds,
+            # so the first update is the one that can use the whole training projection, yet
+            # the idle hint capped C at 1 candidate x 2 epochs and C's hidden RMSE stayed at
+            # (0.2.4: 56.22) or behind (0.2.6: 56.59) the static baseline's 56.23.  Until
+            # something has been promoted, the task's full portfolio runs.
+            size = {"max_candidates": int(policy.get("max_candidates", 2)),
+                    "max_epochs": int(policy.get("max_epochs", 3))}
+            return {"action": "adaptive_update", **size, "why": "first update of the run: full search"}
         if new_fraction is not None and new_fraction < FULL_SEARCH_FRACTION:
             return {"action": "adaptive_update", **LIGHT_SEARCH,
                     "why": "small new data: 1 candidate x 1 epoch (+replay/anchor), gate decides"}

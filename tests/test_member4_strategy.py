@@ -176,8 +176,8 @@ def test_early_stopping_waits_for_minimum_and_patience():
 
 def test_candidate_portfolio_uses_bounded_idle_search():
     plans = candidate_plans("C", max_candidates=2, max_epochs=10)
-    assert [item["name"] for item in plans] == ["recent-selected", "pruned-recent"]
-    assert plans[0]["input_refit"] is True
+    assert [item["name"] for item in plans] == ["full-selected", "recent-selected"]
+    assert plans[0]["input_refit"] is True and plans[1]["input_refit"] is True
     assert POLICIES["C"]["idle_max_candidates"] == 1
     assert POLICIES["C"]["idle_max_epochs"] == 8
 
@@ -203,8 +203,10 @@ def test_qwen_evidence_removes_duplicate_audit_fields():
 def test_c_candidate_selection_prefers_gate_safe_auxiliary_metric():
     parent = {"rmse": 40.0, "mae": 20.0, "nasa_score": 100.0}
     safe = {"rmse": 39.0, "mae": 20.2, "nasa_score": 101.0}
-    unsafe = {"rmse": 38.0, "mae": 20.2, "nasa_score": 120.0}
+    nasa_only = {"rmse": 38.0, "mae": 20.2, "nasa_score": 120.0}
+    unsafe = {"rmse": 38.0, "mae": 21.0, "nasa_score": 100.0}
     assert _auxiliary_is_safe(safe, parent, task_id="C", max_regression=0.02)
+    assert _auxiliary_is_safe(nasa_only, parent, task_id="C", max_regression=0.02)
     assert not _auxiliary_is_safe(unsafe, parent, task_id="C", max_regression=0.02)
     assert _prefer_candidate(39.0, True, 38.0, False, "minimize")
 

@@ -428,10 +428,9 @@ def test_strategy_history_can_promote_optional_replay_candidate():
         },
     )
     assert [plan["name"] for plan in plans] == [
-        "recent-short",
-        "pruned-recent",
+        "recent-selected",
+        "full-short",
         "replay-recent",
-        "recent-long",
     ]
 
 

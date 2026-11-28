@@ -62,8 +62,15 @@ def test_notes_carry_seed_new_fraction_and_update_hint(tmp_path):
 
 
 def test_update_hint_sizes():
+    first = SimpleNamespace(supported_actions=("no_update", "adaptive_update"),
+                            training_policy={"max_candidates": 2, "max_epochs": 5}, round_log=[])
+    # nothing promoted yet in this run: the first update uses the task's full portfolio
+    assert _update_hint("none", "finetune", first) == {
+        "action": "adaptive_update", "max_candidates": 2, "max_epochs": 5,
+        "why": "first update of the run: full search"}
     ctx = SimpleNamespace(supported_actions=("no_update", "adaptive_update"),
-                          training_policy={"max_candidates": 2, "max_epochs": 5})
+                          training_policy={"max_candidates": 2, "max_epochs": 5},
+                          round_log=[{"final_action": "promote"}])
     assert _update_hint("severe", "retrain_full", ctx)["max_candidates"] == 2
     assert _update_hint("mild", "finetune", ctx)["max_epochs"] == 5
     assert _update_hint("none", "finetune", ctx)["max_epochs"] == 2

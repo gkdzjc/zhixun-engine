@@ -48,6 +48,12 @@ def _prune_state_audits(folder: Path, prefix: str, keep: int = STATE_AUDIT_KEEP)
 
 
 BOUNDED_METRICS = frozenset({"macro_f1", "accuracy", "balanced_accuracy"})
+# Recorded and reported, never a veto.  The C-MAPSS NASA score averages exp(error/10):
+# a handful of rows dominate it, so it swings with the validation sample.  Platform
+# trial 0.2.4, C round 7: RMSE 52.10 -> 51.97 and MAE 38.66 -> 37.67 were rejected only
+# because NASA rose; round 9's parent NASA jumped 75% with an unchanged RMSE.  0.2.6
+# repeated the round-7 rejection.  The contract metric is RMSE; MAE stays a veto.
+REPORT_ONLY_METRICS = frozenset({"nasa_score"})
 
 METRIC_DIRECTIONS = {
     "macro_f1": "maximize",
@@ -115,6 +121,10 @@ def compare_metrics(
             continue
         metric_direction = METRIC_DIRECTIONS.get(name)
         if metric_direction is None:
+            continue
+        if name in REPORT_ONLY_METRICS:
+            reasons.append(f"auxiliary metric reported only: {name} before={float(baseline[name]):.6g}, "
+                           f"after={float(value):.6g}")
             continue
         before = float(baseline[name])
         after = float(value)

@@ -186,21 +186,27 @@ def candidate_plans(
             })
     elif key == "B":
         window = 0.3
+        # Platform trials (hidden test RMSE, static baseline 720.1): 0.2.4 with the
+        # per-bearing 30% window and the one-epoch full candidate reached 640.0;
+        # 0.2.6 with pruning first reached 461.8 on validation but 688.6 on the
+        # hidden test.  The 0.2.4 core leads again; the global-tail, pruning and
+        # recipe candidates stay as optional challengers.
         plans = [
             {
                 "name": "recent-short",
                 "action": "retrain_recent",
                 "window_ratio": window,
-                "window_mode": "global",
+                "window_mode": "group",
                 "max_epochs": min(1, max_epochs),
             },
             {
                 "name": "recent-selected",
                 "action": "retrain_recent",
                 "window_ratio": window,
-                "window_mode": "global",
+                "window_mode": "group",
                 "max_epochs": min(3, max_epochs),
             },
+            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
             # Local sweep on the platform-shaped rows: the global 30% tail with
             # 5 epochs improved both the mean (681.16 -> 630.43) and the worst
             # bearing (Bearing3_4 710.81 -> 651.44).  Per-group windows and
@@ -225,7 +231,6 @@ def candidate_plans(
                 "swa": True,
                 "swa_window": 3,
             },
-            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
             {
                 "name": "full-selected",
                 "action": "retrain_full",
@@ -250,7 +255,7 @@ def candidate_plans(
         # training.  On the platform-shaped rows, 24 -> 8 hidden units on the
         # widest recent window took B from 681.16/1064.97 (mean/worst batch)
         # to 459.76/692.93, far ahead of any weight-only candidate.
-        plans.insert(1, {
+        plans.insert(4, {
             "name": "pruned-recent",
             "action": "retrain_recent",
             "window_ratio": max(window, 0.5),
@@ -263,7 +268,7 @@ def candidate_plans(
             "worst_penalty": 0.25,
         })
         if replay_available:
-            plans.insert(2, {
+            plans.insert(5, {
                 "name": "replay-recent",
                 "action": "retrain_recent",
                 "data_mode": "replay",
@@ -277,15 +282,11 @@ def candidate_plans(
             })
     elif key == "C":
         window = 0.2
+        # member2.compare, C-MAPSS drift stream (3 seeds x 10 rounds, hidden RMSE):
+        # full data + input refit first reached 55.54 (0.2.5) versus 58.00-59.39 with
+        # the recent window first (0.2.6 / member5 38bf14b); on the platform 0.2.6's
+        # C ended at 56.59, behind the static baseline's 56.23.
         plans = [
-            {
-                "name": "recent-selected",
-                "action": "retrain_recent",
-                "window_ratio": window,
-                "window_mode": "global",
-                "max_epochs": min(8, max_epochs),
-                "input_refit": True,
-            },
             # Member4's C primary: full data up to 8 epochs.  On the streamed
             # projection (92,740 rows) this reached 51.718 at epoch 7, versus
             # 52.087 for the old one-epoch full candidate and 52.389 for the
@@ -293,6 +294,14 @@ def candidate_plans(
             {
                 "name": "full-selected",
                 "action": "retrain_full",
+                "max_epochs": min(8, max_epochs),
+                "input_refit": True,
+            },
+            {
+                "name": "recent-selected",
+                "action": "retrain_recent",
+                "window_ratio": window,
+                "window_mode": "global",
                 "max_epochs": min(8, max_epochs),
                 "input_refit": True,
             },

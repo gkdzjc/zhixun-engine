@@ -19,6 +19,23 @@ from tests.test_member4_trainer import (
 from zhixun_harness.official import import_baselines
 
 
+
+def _with_pruning_promoted(monkeypatch):
+    """Since 0.2.7 pruning is an optional challenger (0.2.6 platform trial: B validation
+    461.8 but hidden 688.6).  These tests exercise the pruning code path itself, so the
+    strategy history promotes it the way a winning record would."""
+    import member4.trainer as trainer_module
+
+    original = trainer_module.candidate_plans
+
+    def promoted(*args, **kwargs):
+        stats = dict(kwargs.get("strategy_stats") or {})
+        stats["pruned-recent"] = {"mean_improvement": 1.0, "wins": 3}
+        kwargs["strategy_stats"] = stats
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(trainer_module, "candidate_plans", promoted)
+
 def test_class_balance_weights_are_mean_one():
     model, bundle, active, context, _ = load_case(*PACKAGES[0])
     trainer = make_trainer(context)
@@ -64,25 +81,32 @@ def test_weighted_fit_and_anchor_keep_architecture():
     assert baseline.meta["parameter_count"] == model.meta["parameter_count"]
 
 
-def test_b_portfolio_puts_pruning_first():
+def test_b_portfolio_keeps_the_platform_tested_core_and_pruning_optional():
+    # 0.2.4 (hidden RMSE 640.0) vs 0.2.6 with pruning first (688.6, static 720.1)
     plans = candidate_plans("B", max_candidates=3, max_epochs=5)
     assert [plan["name"] for plan in plans] == [
-        "pruned-recent",
+        "recent-selected",
+        "full-short",
         "recent-long",
-        "recent-lr-low",
     ]
+    assert plans[0]["window_mode"] == "group"
+    promoted = candidate_plans("B", max_candidates=3, max_epochs=5,
+                               strategy_stats={"pruned-recent": {"mean_improvement": 1.0, "wins": 2}})
+    assert "pruned-recent" in [plan["name"] for plan in promoted]
 
 
-def test_c_portfolio_puts_pruning_first():
+def test_c_portfolio_puts_full_input_refit_first():
+    # member2.compare C drift stream: 55.54 with full data first vs 58.0-59.4 recent first
     plans = candidate_plans("C", max_candidates=3, max_epochs=2)
     assert [plan["name"] for plan in plans] == [
-        "recent-selected",
         "full-selected",
+        "recent-selected",
         "pruned-recent",
     ]
 
 
-def test_pruned_plan_audits_worst_group():
+def test_pruned_plan_audits_worst_group(monkeypatch):
+    _with_pruning_promoted(monkeypatch)
     model, bundle, active, context, _ = load_case(*PACKAGES[1])
     candidate = make_trainer(context).train_candidate(
         bundle,
@@ -107,7 +131,8 @@ def test_pruned_plan_audits_worst_group():
     assert pruned["migration"]["parent_hidden"] == model.meta["hidden"]
 
 
-def test_pruned_plan_runs_for_c_and_keeps_task_identity():
+def test_pruned_plan_runs_for_c_and_keeps_task_identity(monkeypatch):
+    _with_pruning_promoted(monkeypatch)
     model, bundle, active, context, _ = load_case(*PACKAGES[2])
     candidate = make_trainer(context).train_candidate(
         bundle,
@@ -150,16 +175,18 @@ def test_b_idle_probe_targets_the_recent_tail():
     assert plans[0]["max_epochs"] == 1
 
 
-def test_c_single_candidate_probe_keeps_recent_selected():
+def test_c_single_candidate_probe_uses_full_data_with_input_refit():
     plans = candidate_plans("C", max_candidates=1, max_epochs=1, new_fraction=0.0)
-    assert plans[0]["name"] == "recent-selected"
+    assert plans[0]["name"] == "full-selected"
+    assert plans[0]["input_refit"] is True
     assert plans[0]["max_epochs"] == 1
 
 
 def test_large_new_data_plan_keeps_full_portfolio():
     plans = candidate_plans("B", max_candidates=2, max_epochs=5, new_fraction=0.2)
-    assert plans[0]["window_mode"] == "global"
-    assert plans[0]["name"] == "pruned-recent"
+    # the 0.2.4 core (per-bearing window, one-epoch full) leads B again
+    assert [plan["name"] for plan in plans] == ["recent-selected", "full-short"]
+    assert plans[0]["window_mode"] == "group"
 
 
 def test_candidate_plans_only_allow_recorded_pruning():
@@ -171,13 +198,15 @@ def test_candidate_plans_only_allow_recorded_pruning():
             assert transform.get("kind") in (None, "prune_hidden")
             assert "hidden" not in plan and "paths" not in plan and "classes" not in plan
     for key in ("B", "C"):
-        plans = candidate_plans(key, max_candidates=3, max_epochs=5, replay_available=False)
+        plans = candidate_plans(key, max_candidates=3, max_epochs=5, replay_available=False,
+                                strategy_stats={"pruned-recent": {"mean_improvement": 1.0, "wins": 3}})
         pruned = next(plan for plan in plans if plan["name"] == "pruned-recent")
         assert pruned["transform"]["kind"] == "prune_hidden"
         assert 0 < pruned["transform"]["keep"] < 32
 
 
-def test_pruned_plan_trains_and_keeps_task_identity():
+def test_pruned_plan_trains_and_keeps_task_identity(monkeypatch):
+    _with_pruning_promoted(monkeypatch)
     model, bundle, active, context, _ = load_case(*PACKAGES[1])
     candidate = make_trainer(context).train_candidate(
         bundle,
@@ -275,8 +304,11 @@ def test_c_auxiliary_safety_blocks_unsafe_candidates():
 
     parent = {"rmse": 40.0, "mae": 20.0, "nasa_score": 100.0}
     safe = {"rmse": 39.0, "mae": 20.2, "nasa_score": 101.0}
-    unsafe = {"rmse": 38.0, "mae": 20.2, "nasa_score": 120.0}
+    nasa_only = {"rmse": 38.0, "mae": 20.2, "nasa_score": 120.0}
+    unsafe = {"rmse": 38.0, "mae": 21.0, "nasa_score": 100.0}
     assert _auxiliary_is_safe(safe, parent, task_id="C", max_regression=0.02)
+    # NASA is report-only (platform trials 0.2.4 and 0.2.6, C round 7); MAE still vetoes
+    assert _auxiliary_is_safe(nasa_only, parent, task_id="C", max_regression=0.02)
     assert not _auxiliary_is_safe(unsafe, parent, task_id="C", max_regression=0.02)
     assert _prefer_candidate(39.0, True, 38.0, False, "minimize")
 

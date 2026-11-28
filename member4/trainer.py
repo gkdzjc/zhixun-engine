@@ -215,7 +215,7 @@ def _auxiliary_is_safe(
 
     if str(task_id) != "C":
         return True
-    for name in ("mae", "nasa_score"):
+    for name in ("mae",):   # nasa_score is report-only (member5.REPORT_ONLY_METRICS)
         before = parent_metrics.get(name)
         after = metrics.get(name)
         if before is None or after is None:

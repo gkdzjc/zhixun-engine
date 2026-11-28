@@ -54,6 +54,7 @@ def test_small_new_data_hint_is_light():
     context = SimpleNamespace(
         supported_actions=("adaptive_update",),
         training_policy={"max_candidates": 3, "max_epochs": 5},
+        round_log=[{"final_action": "promote"}],
     )
     hint = _update_hint(
         "none", "finetune", context, cpu_share_left=0.8, new_fraction=0.02
