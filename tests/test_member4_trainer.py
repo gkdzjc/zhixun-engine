@@ -426,7 +426,7 @@ def test_c_adaptive_candidate_uses_condition_normalization():
         == "condition-late-life-selected"
     )
     assert candidate.config["selected_plan"]["condition_norm"] is True
-    assert candidate.config["selected_plan"]["max_training_rul"] == 200
+    assert candidate.config["selected_plan"]["max_training_rul"] == 300
     assert "condition_normalizer" in continued.meta
 
 

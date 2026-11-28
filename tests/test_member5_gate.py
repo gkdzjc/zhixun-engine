@@ -95,6 +95,29 @@ def test_compare_metrics_handles_lower_is_better():
     assert delta == pytest.approx(1.0)
 
 
+def test_full_life_rmse_is_a_strict_non_regression_guard():
+    promoted, _, _ = compare_metrics(
+        {"rmse": 10.0, "full_rmse": 20.0},
+        {"rmse": 9.0, "full_rmse": 19.5},
+        metric_name="rmse",
+        direction="minimize",
+        min_delta=0.0,
+        max_regression=0.02,
+    )
+    rejected, _, reasons = compare_metrics(
+        {"rmse": 10.0, "full_rmse": 20.0},
+        {"rmse": 9.0, "full_rmse": 20.5},
+        metric_name="rmse",
+        direction="minimize",
+        min_delta=0.0,
+        max_regression=0.02,
+    )
+
+    assert promoted == "promote"
+    assert rejected == "rollback"
+    assert any("strict auxiliary metric regressed" in reason for reason in reasons)
+
+
 def test_compare_metrics_does_not_promote_tie():
     decision, delta, _ = compare_metrics(
         {"macro_f1": 0.70},

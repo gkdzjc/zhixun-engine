@@ -103,7 +103,7 @@ def test_c_portfolio_puts_condition_normalized_late_life_first():
         "pruned-recent",
     ]
     assert plans[0]["condition_norm"] is True
-    assert plans[0]["max_training_rul"] == 200
+    assert plans[0]["max_training_rul"] == 300
     assert plans[1]["input_refit"] is True
 
 

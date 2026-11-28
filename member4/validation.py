@@ -11,6 +11,7 @@ from zhixun_harness.hashing import canonical_sha256
 
 
 LATE_LIFE_MAX_RUL = 200
+TRAIN_RUL_HORIZON = 300
 
 
 def late_life_bundle(

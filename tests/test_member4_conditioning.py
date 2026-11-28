@@ -85,11 +85,14 @@ def test_c_first_round_condition_candidate_improves_late_life_validation():
         continued = import_baselines().model.Model.load(path)
     validation = late_life_bundle(context.eval_bundle)
     metrics = _validation_metrics(continued, validation)
+    full_metrics = _validation_metrics(continued, context.eval_bundle)
     baseline = 39.91669506952041
+    full_baseline = 52.86857256611151
 
     assert "condition_normalizer" in continued.meta
     assert continued.meta["condition_normalizer"]["sensor_clip"] == 2.5
     assert metrics["rmse"] <= baseline * 0.80
+    assert full_metrics["rmse"] <= full_baseline
 
 
 def test_condition_checkpoint_predicts_through_official_predictor(monkeypatch):

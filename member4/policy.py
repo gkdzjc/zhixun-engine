@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from member4.strategy import collapse_plan_prefixes
+from member4.validation import TRAIN_RUL_HORIZON
 
 
 # Candidate plans are still anchored to the official parent checkpoint: they may
@@ -93,12 +94,13 @@ POLICIES = {
         "window_mode": "global",
         "weighting": "none",
         "guidance": (
-            "正式C隐藏测试只在截断序列的最后观测上评分，因此优先训练公开训练集"
-            "RUL≤200的末期数据，并在RUL≤200的验证切片上逐epoch选择、门控和审计"
+            "正式C隐藏测试只在截断序列的最后观测上评分，因此训练公开训练集"
+            "RUL≤300的末期数据，并在RUL≤200的验证切片上逐epoch选择、门控和审计"
             "最差unit；仍从官方父检查点续训。候选使用当前样本settings识别6个"
             "工况、分工况标准化并截断传感器z值到±2.5，学习率0.012，最多20个"
-            "epoch。不得使用发动机编号、循环号、历史窗口或隐藏集统计量。无退化但"
-            "update_hint给出搜索时执行该候选，晚期验证RMSE没有改善再由门控拒绝。"
+            "epoch。完整生命周期RMSE不得高于父模型。不得使用发动机编号、循环号、"
+            "历史窗口或隐藏集统计量。无退化但update_hint给出搜索时执行该候选，"
+            "晚期验证RMSE没有改善再由门控拒绝。"
         ),
     },
 }
@@ -293,7 +295,7 @@ def candidate_plans(
                 "condition_norm": True,
                 "condition_clusters": 6,
                 "condition_sensor_clip": 2.5,
-                "max_training_rul": 200,
+                "max_training_rul": TRAIN_RUL_HORIZON,
             },
             # Complete-life candidates remain available as challengers, but the
             # late-life candidate is the primary formal-test prior.

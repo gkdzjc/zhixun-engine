@@ -21,7 +21,11 @@ from member4.strategy import (
     should_stop_epoch,
     stable_round_streak,
 )
-from member4.validation import LATE_LIFE_MAX_RUL, late_life_bundle
+from member4.validation import (
+    LATE_LIFE_MAX_RUL,
+    TRAIN_RUL_HORIZON,
+    late_life_bundle,
+)
 from zhixun_harness.contracts import CandidateModel, now_utc
 from zhixun_harness.errors import BudgetExceeded, TrainingError
 from zhixun_harness.hashing import sha256_bytes
@@ -474,10 +478,11 @@ class CandidateTrainer:
             hints["first_round_condition_normalization"] = True
             hints["guidance"] = (
                 "第1轮只比较1个末期候选：从官方父检查点继续训练公开训练集"
-                "RUL≤200的行；使用当前样本settings识别6个工况，按训练集"
+                f"RUL≤{TRAIN_RUL_HORIZON}的行；使用当前样本settings识别6个工况，按训练集"
                 "分工况标准化21个传感器并裁剪到±2.5，学习率0.012，最多20个"
                 "epoch。候选和门控都看RUL≤200的验证切片；不得使用发动机编号、"
                 "循环号、历史窗口、隐藏集或完整生命周期权重来替代该口径。"
+                "完整生命周期RMSE不得高于父模型。"
             )
         hints["stable_rounds"] = stable_round_streak(getattr(self.context, "round_log", []) or [])
         hints["policy_version"] = (
@@ -818,6 +823,7 @@ class CandidateTrainer:
             raise TrainingError("adaptive_update requires a labeled validation bundle")
         if validation.task_id != bundle.task_id or validation.task_type != bundle.task_type:
             raise TrainingError("validation bundle does not match the training task")
+        full_validation = validation
         if str(validation.task_id) == "C" and validation.task_type == "regression":
             validation = late_life_bundle(
                 validation,
@@ -864,6 +870,12 @@ class CandidateTrainer:
 
         parent_model = import_baselines().model.Model.load(self.context.checkpoint_path)
         parent_metrics = _validation_metrics(parent_model, validation)
+        parent_full_metrics = (
+            _validation_metrics(parent_model, full_validation)
+            if str(validation.task_id) == "C"
+            and validation.task_type == "regression"
+            else None
+        )
         parent_score = float(parent_metrics[metric_name])
         # The parent never changes during the search, so predict it once.
         parent_predictions = conditioning.predict(parent_model, validation.features)
@@ -1022,6 +1034,9 @@ class CandidateTrainer:
                         metrics["nasa_score"] = nasa_asymmetric_score(
                             validation.targets, predictions
                         )
+                        full_metrics = _validation_metrics(model, full_validation)
+                        metrics["full_rmse"] = full_metrics["rmse"]
+                        metrics["full_mae"] = full_metrics["mae"]
                     score = float(metrics[metric_name])
                     gate_safe = _auxiliary_is_safe(
                         metrics,
@@ -1029,6 +1044,11 @@ class CandidateTrainer:
                         task_id=validation.task_id,
                         max_regression=max_regression,
                     )
+                    if parent_full_metrics is not None:
+                        gate_safe = gate_safe and (
+                            metrics["full_rmse"]
+                            <= parent_full_metrics["rmse"] + 1e-12
+                        )
                     epoch_record = {
                         "epoch": epoch,
                         "loss": float(losses[-1]),
@@ -1132,6 +1152,11 @@ class CandidateTrainer:
                         swa_metrics["nasa_score"] = nasa_asymmetric_score(
                             validation.targets, swa_predictions
                         )
+                        swa_full_metrics = _validation_metrics(
+                            swa_model, full_validation
+                        )
+                        swa_metrics["full_rmse"] = swa_full_metrics["rmse"]
+                        swa_metrics["full_mae"] = swa_full_metrics["mae"]
                     swa_score = float(swa_metrics[metric_name])
                     swa_safe = _auxiliary_is_safe(
                         swa_metrics,
@@ -1139,6 +1164,11 @@ class CandidateTrainer:
                         task_id=validation.task_id,
                         max_regression=max_regression,
                     )
+                    if parent_full_metrics is not None:
+                        swa_safe = swa_safe and (
+                            swa_metrics["full_rmse"]
+                            <= parent_full_metrics["rmse"] + 1e-12
+                        )
                     swa_mean_delta = (
                         swa_score - parent_score
                         if direction == "maximize"

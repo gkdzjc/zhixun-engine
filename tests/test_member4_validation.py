@@ -7,7 +7,11 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from member4.validation import LATE_LIFE_MAX_RUL, late_life_bundle
+from member4.validation import (
+    LATE_LIFE_MAX_RUL,
+    TRAIN_RUL_HORIZON,
+    late_life_bundle,
+)
 from tests.test_member4_trainer import load_case
 
 
@@ -25,6 +29,8 @@ def test_c_late_life_bundle_keeps_only_truncated_test_horizon():
     assert view.stage_id.endswith(f"late-life-{LATE_LIFE_MAX_RUL}")
     assert view.canonical_sha256.startswith("sha256:")
     assert view.sample_count < original.sample_count
+    assert LATE_LIFE_MAX_RUL == 200
+    assert TRAIN_RUL_HORIZON == 300
 
 
 def test_late_life_bundle_rejects_an_empty_horizon():
