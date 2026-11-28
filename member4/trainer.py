@@ -14,7 +14,7 @@ import numpy as np
 
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
-from member4.strategy import should_stop_epoch, stable_round_streak
+from member4.strategy import POLICY_VERSION, should_stop_epoch, stable_round_streak
 from zhixun_harness.contracts import CandidateModel, now_utc
 from zhixun_harness.errors import BudgetExceeded, TrainingError
 from zhixun_harness.hashing import sha256_bytes
@@ -457,7 +457,7 @@ class CandidateTrainer:
             stats = {}
         hints = policy_hints(dataset_key, replay_available=replay is not None, strategy_stats=stats)
         hints["stable_rounds"] = stable_round_streak(getattr(self.context, "round_log", []) or [])
-        hints["policy_version"] = "member4-champion-challenger-v1"
+        hints["policy_version"] = POLICY_VERSION
         return hints
 
     def estimate_training_cost(self, action, params):
@@ -1143,6 +1143,7 @@ class CandidateTrainer:
                 elapsed = time.process_time() - started
                 budget.consume_cpu(elapsed)
                 total_cpu += elapsed
+            trial["epochs_run"] = len(trial["epochs"])
             trials.append(trial)
 
             if epoch_best is not None and _prefer_candidate(

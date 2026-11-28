@@ -14,7 +14,7 @@
 
 ## 当前系统现状
 
-更新时间：2026-11-27（全员问题修复、SDK 1.0.5 与 champion–challenger 策略）。
+更新时间：2026-11-27（全员问题修复，见 `docs/全员问题修复-1127.md`）。
 
 | 部分 | 当前状态 | 说明 |
 | --- | --- | --- |
@@ -1150,3 +1150,10 @@ docker run --rm zhixun-harness:0.1.0 describe
 - [SwanLab](https://swanlab.cn/)
 - [PyTRiO](https://pytrio.com/)
 - [PyTRiO 文档](https://docs.pytrio.com/)
+
+## 成员5分支整合说明
+
+成员5分支已整合 xhc 的结构化剪枝、最差组/批次候选选择、C 题全量最多8个epoch和少量新数据训练节奏。
+稳定且无新数据时继续采用有界探测，每4轮允许1候选、1epoch，CPU至少剩余25%，连续2次实际探测未提升后冷却8轮。
+执行层校验探测资格、训练规模和父模型seed，退化与新增数据优先使用对应训练策略。
+行状态使用紧凑的 rows.npz，兼容历史 rows.json 和成员5的 Bloom 状态。Windows 原子写入保留有界重试。

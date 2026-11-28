@@ -10,9 +10,17 @@ from member4.strategy import collapse_plan_prefixes
 # Candidate plans are still anchored to the official parent checkpoint: they may
 # change the data window, learning rate, batch size, sample weights, parent
 # regularization (EWC-lite), augmentation and weight averaging, but never the
-# task / feature paths / classes / MLP width.
+# task / feature paths / classes. Width changes require recorded parent pruning.
 POLICIES = {
     "A": {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 2,
         "task_type": "classification",
         "metric_name": "macro_f1",
         "metric_direction": "maximize",
@@ -24,12 +32,6 @@ POLICIES = {
         "max_epochs": 20,
         "early_stop_min_epochs": 2,
         "early_stop_patience": 4,
-        "probe_interval": 0,
-        "probe_min_cpu_share": 0.25,
-        "probe_max_candidates": 1,
-        "probe_max_epochs": 1,
-        "idle_max_candidates": 1,
-        "idle_max_epochs": 2,
         "window_mode": "global",
         "weighting": "class_balance",
         "guidance": (
@@ -38,6 +40,14 @@ POLICIES = {
         ),
     },
     "B": {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 1,
         "task_type": "regression",
         "metric_name": "rmse",
         "metric_direction": "minimize",
@@ -47,12 +57,6 @@ POLICIES = {
         "window_ratio": 0.3,
         "early_stop_min_epochs": 1,
         "early_stop_patience": 2,
-        "probe_interval": 4,
-        "probe_min_cpu_share": 0.25,
-        "probe_max_candidates": 1,
-        "probe_max_epochs": 1,
-        "idle_max_candidates": 1,
-        "idle_max_epochs": 1,
         "window_mode": "global",
         "weighting": "none",
         "guidance": (
@@ -66,6 +70,14 @@ POLICIES = {
         ),
     },
     "C": {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "probe_failure_limit": 2,
+        "probe_cooldown_rounds": 8,
+        "idle_max_candidates": 1,
+        "idle_max_epochs": 8,
         "task_type": "regression",
         "metric_name": "rmse",
         "metric_direction": "minimize",
@@ -73,12 +85,6 @@ POLICIES = {
         "max_candidates": 3,
         "early_stop_min_epochs": 2,
         "early_stop_patience": 8,
-        "probe_interval": 4,
-        "probe_min_cpu_share": 0.25,
-        "probe_max_candidates": 1,
-        "probe_max_epochs": 1,
-        "idle_max_candidates": 1,
-        "idle_max_epochs": 2,
         # C's validation curve is non-monotone: on the platform-shaped rows, the
         # recent-20% window reached RMSE 52.22 at epoch 2 but 51.78 at epoch 8,
         # and full data reached 51.78 at epoch 7.  Selecting over up to 8 epochs
@@ -111,6 +117,10 @@ def policy_hints(dataset_key: str, *, replay_available: bool = False, strategy_s
             "guidance": "只在存在可测量退化或明确新工况时更新。",
         }
     result = deepcopy(policy)
+    result["guidance"] += (
+        "稳定且无新数据时，探测资格由成员5执行层校验：每4轮允许1候选1epoch，"
+        "CPU至少剩余25%；连续2次实际探测未提升后冷却8轮。"
+    )
     result["replay_available"] = bool(replay_available)
     if strategy_stats:
         result["strategy_history"] = deepcopy(strategy_stats)

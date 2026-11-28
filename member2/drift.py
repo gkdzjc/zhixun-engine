@@ -31,13 +31,13 @@ import uuid
 
 import numpy as np
 
-from member4.strategy import exploration_due, stable_round_streak as _stable_streak
 from zhixun_harness.contracts import Diagnosis
 from ._compat import import_baselines
+from member4.strategy import probe_status, stable_round_streak
 
 from . import signals as sig
 
-VERSION = "member2-drift-v3"
+VERSION = "member2-drift-v4"
 MAX_ROWS = 50_000          # per side for distribution tests (C has 113k training rows)
 HISTORY_KEEP = 30
 UNLIMITED = 1e15           # Diagnosis.budget_remaining must be numbers; None limit -> this
@@ -227,16 +227,32 @@ class DriftDiagnoser:
         cpu_limit = (getattr(budget, "limits", {}) or {}).get("cpu_seconds")
         cpu_share_left = None if not cpu_limit else remaining["cpu_seconds"] / cpu_limit
         no_new_rows = mask is not None and len(mask) == len(x) and not mask.any()
-        new_fraction = (float(mask.mean()) if split == "old_vs_new_train"
-                        else 0.0 if no_new_rows else None)
-        round_log = getattr(ctx, "round_log", []) or []
-        stable_streak = _stable_streak(round_log)
-        policy = getattr(ctx, "training_policy", None) or {"probe_interval": PROBE_INTERVAL}
-        probe_due = no_new_rows and exploration_due(policy, round_log, cpu_share_left=cpu_share_left)
+        new_fraction = (
+            float(mask.mean())
+            if mask is not None and len(mask) == len(x) and len(mask)
+            else None
+        )
+        strategy_policy = getattr(ctx, "training_policy", {}) or {}
+        probe = dict(probe_status(
+            strategy_policy,
+            getattr(ctx, "round_log", []) or [],
+            cpu_share_left=cpu_share_left,
+        ))
+        historical_probe_due = probe["due"]
+        stable_round = severity == "none" and no_new_rows
+        if historical_probe_due and not stable_round:
+            probe.update(
+                due=False,
+                eligible=False,
+                reason="current degradation or new training data takes priority",
+                suppressed_by_current_round=True,
+            )
+        else:
+            probe["suppressed_by_current_round"] = False
+        probe_due = probe["due"]
         recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left,
-                                                      no_new_rows=no_new_rows,
-                                                      new_fraction=new_fraction,
-                                                      probe_due=probe_due)
+                                                      no_new_rows=no_new_rows, new_fraction=new_fraction, probe_due=probe_due,
+                                                      probe_reason=probe["reason"])
         rollback_hint = self._rollback_hint(metric, task, model, current, x_val, y_val, n_classes)
         if rollback_hint is not None:
             # Measured on the UCI / C-MAPSS streams: replacing training by a rollback lost
@@ -261,15 +277,21 @@ class DriftDiagnoser:
             "reference": _r(reference), "reference_src": ref_source, "perf_drop": _r(drop),
             "new_rows_score": _r(new_rows_score), "new_rows_drop": _r(drop_new),
             "severity": severity, "split": split,
-            "rows": {"total": int(len(x)), "new": int(len(x_new)) if x_new is not None else 0},
+            "rows": {
+                "total": int(len(x)),
+                "new": int(mask.sum()) if mask is not None and len(mask) == len(x) else 0,
+                "new_known": bool(mask is not None and len(mask) == len(x)),
+                "validation": int(len(x_val)) if x_val is not None else 0,
+            },
             "signals": {k: (_r(v) if isinstance(v, float) else v) for k, v in cov.items()},
             "top_features": top, "rule": why, "epochs_hint": epochs,
             "model_seed": _model_seed(model),
-            "probe_due": probe_due,
-            "stable_rounds": stable_streak,
             "new_fraction": _r(new_fraction) if new_fraction is not None else None,
-            "update_hint": _update_hint(severity, recommendation, ctx, cpu_share_left,
-                                        new_fraction=new_fraction, probe=probe_due and recommendation == "finetune"),
+            "probe_status": probe,
+            "probe_due": probe_due,
+            "stable_rounds": probe["stable_rounds"],
+            "update_hint": _update_hint(severity, recommendation, ctx, cpu_share_left, probe=probe_due,
+                                        new_fraction=new_fraction),
             "baseline_round": baseline_round,
             "rollback_hint": rollback_hint,
             "attribution": _attribution(metric, current, reference, ref_source, drop, baseline_round, cov,
@@ -343,18 +365,14 @@ class DriftDiagnoser:
 
     @staticmethod
     def _recommend(severity, cov, exhausted, ref_source, cpu_share_left=None, no_new_rows=False,
-                   new_fraction=None, probe_due=False):
+                   probe_due=False, probe_reason="probe not due", new_fraction=None):
         if "cpu_seconds" in exhausted:
             return "no_update", 0, "CPU 预算已用完，保持当前模型"
         if severity == "none" and no_new_rows:
             if probe_due:
-                # Stable for several rounds: one bounded probe keeps looking for a
-                # better checkpoint; the validation gate rejects regressions.
-                return "finetune", EPOCHS_HINT["light"], (
-                    "连续稳定多轮，执行一次 1 候选×1epoch 的低成本探测（门控把关）"
-                )
+                return "finetune", 1, "没有新增训练数据且成绩未降；稳定探测到期，在预算内执行1候选1epoch探测，由验证门控决定是否上线"
             # nothing new to learn: retraining on the same rows only re-rolls validation noise
-            return "no_update", 0, "本轮没有新的训练数据，成绩也没有下降，不训练"
+            return "no_update", 0, f"本轮没有新的训练数据且成绩未降；暂不探测（{probe_reason}）"
         if (severity == "none" and new_fraction is not None
                 and 0.0 < new_fraction < SMALL_NEW_FRACTION):
             return "no_update", 0, "本轮新增训练数据很少（<0.5%），成绩没有下降，不训练"
@@ -568,12 +586,13 @@ LIGHT_SEARCH = {"max_candidates": 1, "max_epochs": 1}
 # for a measurable drop or a larger new batch.
 SMALL_NEW_FRACTION = 0.005
 FULL_SEARCH_FRACTION = 0.05
-# After this many trailing no_update rounds without new data, ask for one bounded
-# probe so rounds 2..N do not blindly reuse the round-1 checkpoint.
-PROBE_INTERVAL = 4
 
 
-def _update_hint(severity, recommendation, ctx, cpu_share_left=None, new_fraction=None, probe=False):
+def _stable_streak(round_log) -> int:
+    return stable_round_streak(round_log)
+
+
+def _update_hint(severity, recommendation, ctx, cpu_share_left=None, probe=False, new_fraction=None):
     """How big member 4's adaptive search should be this round (a hint for member 3 / Qwen).
 
     Measured with ``member2.compare`` (A and C, 3 seeds): degraded rounds need the full task
@@ -588,6 +607,10 @@ def _update_hint(severity, recommendation, ctx, cpu_share_left=None, new_fractio
     if recommendation == "rollback":
         return {"action": "no_update", "why": "not training this round; an earlier active model is better: rollback"}
     policy = getattr(ctx, "training_policy", {}) or {}
+    if severity in ("mild", "severe"):
+        size = {"max_candidates": int(policy.get("max_candidates", 2)),
+                "max_epochs": int(policy.get("max_epochs", 3))}
+        return {"action": "adaptive_update", **size, "why": "measurable drop: full search"}
     if probe:
         size = {
             "max_candidates": int(policy.get("probe_max_candidates", 1)),
@@ -598,10 +621,6 @@ def _update_hint(severity, recommendation, ctx, cpu_share_left=None, new_fractio
             **size,
             "why": "stable champion: bounded periodic champion/challenger probe",
         }
-    if severity in ("mild", "severe"):
-        size = {"max_candidates": int(policy.get("max_candidates", 2)),
-                "max_epochs": int(policy.get("max_epochs", 3))}
-        return {"action": "adaptive_update", **size, "why": "measurable drop: full search"}
     if severity == "none" and recommendation in ("finetune", "retrain_full", "retrain_recent"):
         if new_fraction is not None and new_fraction < FULL_SEARCH_FRACTION:
             return {"action": "adaptive_update", **LIGHT_SEARCH,
@@ -610,11 +629,17 @@ def _update_hint(severity, recommendation, ctx, cpu_share_left=None, new_fractio
             return {"action": "adaptive_update", "max_candidates": int(policy.get("max_candidates", 2)),
                     "max_epochs": int(policy.get("max_epochs", 3)), "why": "new training data: full search"}
         if IDLE_FULL_SEARCH and (cpu_share_left is None or cpu_share_left > IDLE_MIN_CPU_SHARE):
-            size = {
-                "max_candidates": int(policy.get("idle_max_candidates", 1)),
-                "max_epochs": int(policy.get("idle_max_epochs", 2)),
-            }
-            return {"action": "adaptive_update", **size, "why": "no drop, CPU plentiful: bounded idle search"}
+            if new_fraction is None:
+                size = {
+                    "max_candidates": int(policy.get("idle_max_candidates", 1)),
+                    "max_epochs": int(policy.get("idle_max_epochs", 2)),
+                }
+            else:
+                size = {
+                    "max_candidates": int(policy.get("max_candidates", 2)),
+                    "max_epochs": int(policy.get("max_epochs", 3)),
+                }
+            return {"action": "adaptive_update", **size, "why": "new data: budgeted task search"}
         return {
             "action": "adaptive_update",
             **LIGHT_SEARCH,

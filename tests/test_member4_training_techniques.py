@@ -313,3 +313,24 @@ def test_vectorized_group_deltas_match_the_generic_loop():
         degraded_delta = delta if degraded_delta is None else min(degraded_delta, delta)
     assert abs(info["worst_score"] - worst_score) < 1e-9
     assert abs(info["degraded_delta"] - degraded_delta) < 1e-9
+
+
+def test_c_full_candidate_runs_all_eight_epochs():
+    model, bundle, active, context, _ = load_case(*PACKAGES[2])
+    candidate = make_trainer(context).train_candidate(
+        bundle,
+        make_decision(
+            action="adaptive_update",
+            seed=model.meta["seed"],
+            max_candidates=3,
+            max_epochs=8,
+        ),
+        active,
+        budget(),
+    )
+    full = next(trial for trial in candidate.config["trials"] if trial["name"] == "full-selected")
+    assert full["requested_epochs"] == 8
+    assert full["epochs_run"] == 8
+    assert not full.get("stopped_early")
+    assert full["input_refit"] is True
+    assert all(trial.get("error") is None for trial in candidate.config["trials"])
