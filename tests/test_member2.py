@@ -117,6 +117,36 @@ def test_label_change_is_severe_concept_or_mixed(tmp_path):
     assert diag.baseline_metrics and "macro_f1" in diag.baseline_metrics
 
 
+def test_current_degradation_overrides_historical_probe(tmp_path):
+    rng = np.random.default_rng(16)
+    x_old, y_old = _data(600, rng)
+    x_new, y_new = _data(300, rng, flip=0.8)
+    val = _data(300, rng, flip=0.8)
+    ckpt = _model(tmp_path, x_old, y_old)
+    ctx = _context(tmp_path, checkpoint=ckpt, x_old=x_old, x_new=x_new, val=val)
+    ctx.round_log = [
+        {"action": "no_update", "final_action": "no_update"},
+        {"action": "no_update", "final_action": "no_update"},
+        {"action": "no_update", "final_action": "no_update"},
+    ]
+    ctx.training_policy = {
+        "probe_interval": 4,
+        "probe_min_cpu_share": 0.25,
+        "probe_max_candidates": 1,
+        "probe_max_epochs": 1,
+        "max_candidates": 2,
+        "max_epochs": 5,
+    }
+    ctx.supported_actions = ("no_update", "adaptive_update")
+    _, diagnoser = _run(ctx, np.vstack([x_old, x_new]), np.r_[y_old, y_new])
+    report = diagnoser.last_report
+    assert report["severity"] == "severe"
+    assert report["probe_due"] is False
+    assert report["probe_status"]["suppressed_by_current_round"] is True
+    assert report["update_hint"]["max_candidates"] == 2
+    assert report["update_hint"]["max_epochs"] == 5
+
+
 def test_input_shift_without_harm_is_covariate_only(tmp_path):
     rng = np.random.default_rng(2)
     x_old, y_old = _data(600, rng)

@@ -355,6 +355,11 @@ def _round_summary(rnd, diagnosis, decision, final_action, current, evaluation, 
         "metric": notes.get("metric"),
         "rows": notes.get("rows"),
         "probe_due": bool(notes.get("probe_due", False)),
+        "probe_executed": bool(
+            notes.get("probe_due", False)
+            and getattr(decision, "action", None) == "adaptive_update"
+            and candidate is not None
+        ),
         "stable_rounds": notes.get("stable_rounds", 0),
         "parent_metrics": {k: round(float(v), 6) for k, v in dict(current or {}).items()},
         "parent_artifact_id": str(rnd.parent.artifact_id),

@@ -224,11 +224,22 @@ class DriftDiagnoser:
         cpu_share_left = None if not cpu_limit else remaining["cpu_seconds"] / cpu_limit
         no_new_rows = mask is not None and len(mask) == len(x) and not mask.any()
         strategy_policy = getattr(ctx, "training_policy", {}) or {}
-        probe = probe_status(
+        probe = dict(probe_status(
             strategy_policy,
             getattr(ctx, "round_log", []) or [],
             cpu_share_left=cpu_share_left,
-        )
+        ))
+        historical_probe_due = probe["due"]
+        stable_round = severity == "none" and no_new_rows
+        if historical_probe_due and not stable_round:
+            probe.update(
+                due=False,
+                eligible=False,
+                reason="current degradation or new training data takes priority",
+                suppressed_by_current_round=True,
+            )
+        else:
+            probe["suppressed_by_current_round"] = False
         probe_due = probe["due"]
         recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left,
                                                       no_new_rows=no_new_rows, probe_due=probe_due,
@@ -572,6 +583,10 @@ def _update_hint(severity, recommendation, ctx, cpu_share_left=None, probe=False
     if recommendation == "rollback":
         return {"action": "no_update", "why": "not training this round; an earlier active model is better: rollback"}
     policy = getattr(ctx, "training_policy", {}) or {}
+    if severity in ("mild", "severe"):
+        size = {"max_candidates": int(policy.get("max_candidates", 2)),
+                "max_epochs": int(policy.get("max_epochs", 3))}
+        return {"action": "adaptive_update", **size, "why": "measurable drop: full search"}
     if probe:
         size = {
             "max_candidates": int(policy.get("probe_max_candidates", 1)),
@@ -582,10 +597,6 @@ def _update_hint(severity, recommendation, ctx, cpu_share_left=None, probe=False
             **size,
             "why": "stable champion: bounded periodic champion/challenger probe",
         }
-    if severity in ("mild", "severe"):
-        size = {"max_candidates": int(policy.get("max_candidates", 2)),
-                "max_epochs": int(policy.get("max_epochs", 3))}
-        return {"action": "adaptive_update", **size, "why": "measurable drop: full search"}
     if severity == "none" and recommendation in ("finetune", "retrain_full", "retrain_recent"):
         if IDLE_FULL_SEARCH and (cpu_share_left is None or cpu_share_left > IDLE_MIN_CPU_SHARE):
             size = {

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-POLICY_VERSION = "member4-champion-challenger-v2"
+POLICY_VERSION = "member4-champion-challenger-v3"
 _STABLE_FINALS = frozenset({"no_update", "keep", "reject"})
 _NO_PROMOTION_FINALS = frozenset({"keep", "reject"})
 
@@ -60,8 +60,10 @@ def probe_status(
 ) -> dict:
     """Explain whether a bounded stable-champion probe is due.
 
-    A probe is identified by the ``probe_due`` marker in the persisted round
-    summary.  Failed probes are counted until the configured limit is reached.
+    An executed probe is identified by ``probe_executed`` in the persisted
+    round summary.  Older summaries without that field are interpreted as an
+    execution only when a candidate checkpoint or gate result is present.
+    Failed probes are counted until the configured limit is reached.
     The champion then rests for ``probe_cooldown_rounds`` parent-preserving
     rounds.  A successful promotion or ordinary data-driven training attempt
     resets the failed-probe run.
@@ -101,7 +103,7 @@ def probe_status(
         if final_action == "promote":
             stable_rounds = 0
             failed_probes = 0
-        elif item.get("probe_due") is True:
+        elif probe_was_executed(item):
             stable_rounds = 0
             if final_action in _NO_PROMOTION_FINALS:
                 failed_probes += 1
@@ -157,6 +159,26 @@ def probe_status(
         "cooldown_remaining": cooldown_remaining,
         "interval": interval,
     }
+
+
+def probe_was_executed(round_summary: Mapping) -> bool:
+    """Whether a probe intent actually reached training and gate evaluation."""
+
+    if round_summary.get("probe_executed") is True:
+        return True
+    if round_summary.get("probe_executed") is False:
+        return False
+    # Compatibility with c3a6ae1 round logs.  A due marker alone only means
+    # intent; evidence of a candidate or gate result means training happened.
+    return (
+        round_summary.get("probe_due") is True
+        and round_summary.get("action") == "adaptive_update"
+        and bool(
+            round_summary.get("candidate_checkpoint_sha256")
+            or round_summary.get("candidate_metrics")
+            or round_summary.get("gate")
+        )
+    )
 
 
 def _int_setting(policy: Mapping, key: str, default: int, *, minimum: int) -> int | None:
