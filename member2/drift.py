@@ -39,7 +39,7 @@ from member4.strategy import probe_status, stable_round_streak
 
 from . import signals as sig
 
-VERSION = "member2-drift-v5"
+VERSION = "member2-drift-v6"
 MAX_ROWS = 50_000          # per side for distribution tests (C has 113k training rows)
 HISTORY_KEEP = 30
 UNLIMITED = 1e15           # Diagnosis.budget_remaining must be numbers; None limit -> this
@@ -172,9 +172,20 @@ class DriftDiagnoser:
             )
         new_rows_score = None
         if model is not None and split == "old_vs_new_train" and y_new is not None and len(y_new):
-            new_rows_score = sig.metric_value(
-                metric, task, y_new, conditioning.predict(model, x_new), n_classes
+            score_x, score_y = _late_life_training_slice(
+                x_new,
+                y_new,
+                task,
+                getattr(ctx, "dataset_key", None),
             )
+            if len(score_y):
+                new_rows_score = sig.metric_value(
+                    metric,
+                    task,
+                    score_y,
+                    conditioning.predict(model, score_x),
+                    n_classes,
+                )
         drop_new = sig.degradation(metric, task, reference, new_rows_score)
         if current_source == "member2_validation":
             self.remember_first_seen(metric, current)
@@ -430,7 +441,14 @@ class DriftDiagnoser:
             return float(stored[sha][metric]), f"first_seen_round_{stored[sha].get('round')}"
         if model is not None and y_ref is not None and len(y_ref):
             # optimistic (the model has seen these rows); only used before any better reference exists
-            return _metric_on(metric, task, model, x_ref, y_ref, n_classes), "in_sample_training_rows"
+            score_x, score_y = _late_life_training_slice(
+                x_ref,
+                y_ref,
+                task,
+                getattr(ctx, "dataset_key", None),
+            )
+            if len(score_y):
+                return _metric_on(metric, task, model, score_x, score_y, n_classes), "in_sample_training_rows"
         last = reference.get("last_round") or {}
         if metric in last:
             return float(last[metric]), "last_round"
@@ -599,6 +617,20 @@ def _metric_on(metric, task, model, x, y, n_classes):
 
 def _take(y, mask):
     return None if y is None else y[mask]
+
+
+def _late_life_training_slice(x, y, task, dataset_key):
+    """Use the C late-life horizon for training-row reference scores too."""
+
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y)
+    if task != "regression" or str(dataset_key) != "C":
+        return x, y
+    targets = np.asarray(y, dtype=np.float64).reshape(-1)
+    selected = np.flatnonzero(
+        (targets >= 0.0) & (targets <= LATE_LIFE_MAX_RUL)
+    )
+    return x[selected], y[selected]
 
 
 def _sample(x, rng):
