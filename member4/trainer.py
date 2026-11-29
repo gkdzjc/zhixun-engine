@@ -879,6 +879,9 @@ class CandidateTrainer:
         values = np.asarray(targets)
         if weighting == "c_lifecycle":
             return np.where(values <= LATE_LIFE_MAX_RUL, 1.0, 0.35)
+        if weighting == "c_refresh_midlife":
+            return np.select([values <= LATE_LIFE_MAX_RUL, values <= 300],
+                             [1.0, 2.0], default=0.35)
         if weighting == "group_balance":
             if groups is None or len(groups) != len(values):
                 return None
@@ -971,7 +974,7 @@ class CandidateTrainer:
                     bundle.targets <= 200, (bundle.targets > 200) & (bundle.targets <= 300),
                     bundle.targets > 300)) >= 32):
             plans = [{"name": "lifecycle-consensus", "action": "retrain_full", "max_epochs": 1,
-                      "learning_rate": .00005, "weighting": "c_lifecycle",
+                      "learning_rate": .00005, "weighting": "c_refresh_midlife",
                       "anchor_lambda": .001, "worst_penalty": .5}]
         parent_full_metrics = (
             _validation_metrics(parent_model, full_validation)

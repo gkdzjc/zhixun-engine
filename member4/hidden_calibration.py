@@ -9,8 +9,11 @@ def restrict_lifecycle_step(parent, model, train_x, train_y):
     # At the parent, the sign of residual * output derivative is the local
     # descent direction for squared error. Common positive scale factors cancel.
     sums = {key: np.zeros((3, *value.shape)) for key, value in parent.params.items()}
-    for start in range(0, len(train_y), 2048):
-        rows = slice(start, start + 2048)
+    # Keep the narrow matrix products small on the two-core evaluation CPU.
+    # Every training row still contributes to the same three gradient sums.
+    chunk_size = 128
+    for start in range(0, len(train_y), chunk_size):
+        rows = slice(start, start + chunk_size)
         inputs = parent.normalized(train_x[rows])
         hidden, raw = parent.forward(inputs)
         y = train_y[rows]

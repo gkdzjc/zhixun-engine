@@ -483,6 +483,11 @@ def test_c_one_slot_small_refresh_only_keeps_consistent_parameter_updates(tmp_pa
     candidate = make_trainer(ctx).train_candidate(train, decision, active, limits)
     trial, = candidate.config["trials"]
     assert trial["name"] == "lifecycle-consensus"
+    assert trial["weighting"] == "c_refresh_midlife"
+    np.testing.assert_array_equal(
+        make_trainer(ctx)._sample_weights(train, [200, 201, 300, 301], trial["weighting"]),
+        [1., 2., 2., .35],
+    )
     assert len(trial["epochs"]) == limits.training_trials == 1
     assert candidate.parent_checkpoint_sha256 == active.checkpoint_sha256
 
