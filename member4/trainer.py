@@ -416,6 +416,18 @@ def _augment(x, y, mode: str):
     )
 
 
+def _long_horizon_units(targets, groups):
+    """Count engines with repeated long-life observations, excluding singleton row IDs."""
+    if groups is None or len(groups) != len(targets):
+        return 0
+    labels = np.asarray(groups, dtype=object)[np.asarray(targets) > 300]
+    counts = {}
+    for label in labels:
+        if label:
+            counts[label] = counts.get(label, 0) + 1
+    return sum(count >= 2 for count in counts.values())
+
+
 def _wall_expired(context, reserve: float = DEFAULT_WALL_RESERVE_SECONDS) -> bool:
     """True when the platform wall clock is too close to start more training."""
     method = getattr(context, "wall_expired", None)
@@ -1100,7 +1112,15 @@ class CandidateTrainer:
                 curriculum = (plan["name"] == "condition-full-lifecycle"
                               and getattr(self.context, "round_index", None) == 1
                               and plan["max_epochs"] >= 14
-                              and np.any(train_y <= 300) and np.any(train_y > 300))
+                              and np.any(train_y <= 300))
+                if curriculum:
+                    train_units = _long_horizon_units(train_y, train_groups)
+                    validation_units = _long_horizon_units(full_validation.targets, full_validation.group_ids)
+                    # Repeated rows from one trajectory cannot establish transfer across engines.
+                    curriculum = train_units >= 2 and validation_units >= 2
+                    trial["curriculum_support"] = {"train_units_above_300": train_units,
+                                                   "validation_units_above_300": validation_units,
+                                                   "eligible": curriculum}
                 epoch_x, epoch_y, epoch_weights = train_x, train_y, sample_weight
                 warm_epochs = 9
                 if curriculum:

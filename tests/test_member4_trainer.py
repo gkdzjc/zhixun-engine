@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from member4.trainer import CandidateTrainer, _assert_parent_architecture
+from member4.trainer import CandidateTrainer, _assert_parent_architecture, _long_horizon_units
 from member4.policy import candidate_plans
 from zhixun_harness.budget import BudgetState
 from zhixun_harness.codec import bind_stage, normalize_stage
@@ -433,6 +433,14 @@ def test_c_adaptive_candidate_uses_condition_normalization():
     assert "condition_normalizer" in continued.meta
 
 
+def test_long_horizon_support_counts_engines_instead_of_rows():
+    targets = np.array([300, 301, 302, 303, 304])
+    assert _long_horizon_units(targets, ["early", "a", "a", "a", ""]) == 1
+    assert _long_horizon_units(targets, ["early", "a", "b", "a", "b"]) == 2
+    assert _long_horizon_units(targets, ["r0", "r1", "r2", "r3", "r4"]) == 0
+    assert _long_horizon_units(targets, ()) == 0
+
+
 def test_c_full_first_round_selects_an_epoch_after_long_life_rows_return():
     model, bundle, active, context, _ = load_case(*PACKAGES[2])
     context.round_index = 1
@@ -441,6 +449,7 @@ def test_c_full_first_round_selects_an_epoch_after_long_life_rows_return():
                               max_candidates=1, max_epochs=14), active, budget(),
     )
     trial = candidate.config["trials"][0]
+    assert trial["curriculum_support"]["eligible"]
     assert trial["curriculum"]["warm_rows"] == int((bundle.targets <= 300).sum())
     assert trial["curriculum"]["warm_epochs"] < trial["best_epoch"] <= 14
     assert candidate.config["weighting"] == "late_then_full"
