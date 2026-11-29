@@ -4,6 +4,51 @@ from __future__ import annotations
 import numpy as np
 
 
+def lifecycle_adjustment(model, train_x, train_y):
+    """Find a first-layer step with aligned training gradients across RUL bands."""
+    y = np.asarray(train_y, dtype=float)
+    indices = np.random.default_rng(42).choice(len(y), min(len(y), 16384), replace=False)
+    y = y[indices]
+    bands = (y <= 50, (y > 50) & (y <= 100), (y > 100) & (y <= 200),
+             (y > 200) & (y <= 300), y > 300)
+    if min(mask.sum() for mask in bands) < 32:
+        return None
+    inputs = model.normalized(train_x[indices])
+    x = np.column_stack((inputs, np.ones(len(y))))
+    hidden, raw = model.forward(inputs)
+    scale = model.meta["target_scale"]
+    residual = (y - (raw[:, 0] * scale + model.meta["target_mean"])) / scale
+    derivative = (1 - hidden**2) * model.params["w2"][:, 0]
+    # Bound allocations for wider migrated checkpoints and smaller CPU budgets.
+    if x.shape[1] * hidden.shape[1] > 1024:
+        return None
+    jac = np.einsum("ij,ik->ijk", x, derivative).reshape(len(y), -1)
+    gradients = np.column_stack([jac[mask].T @ residual[mask] / mask.sum() for mask in bands])
+    gram = jac.T @ jac / len(y)
+    gram.flat[::len(gram) + 1] += .0008
+    basis = np.linalg.solve(gram, gradients)
+    products = gradients.T @ basis
+    if np.min(products.diagonal()) <= 1e-16:
+        return None
+    norms = np.sqrt(products.diagonal())
+    correlation = products / np.outer(norms, norms)
+    # Coordinate ascent in five dimensions balances the normalized gradients.
+    multipliers = np.zeros(len(bands))
+    for _ in range(80):
+        for i in range(len(bands)):
+            multipliers[i] = max(0., multipliers[i] + 1. - correlation[i] @ multipliers)
+
+    def bounded(direction):
+        predicted_change = scale * (jac @ direction)
+        return direction * min(.4 / max(1e-12, np.max(np.abs(direction))),
+                               5. / max(1e-8, np.sqrt(np.mean(predicted_change**2))))
+
+    protected = bounded((basis / norms) @ multipliers)
+    masses = np.array([mask.mean() for mask in bands]) + [.08, .08, 0., .08, .12]
+    pooled = bounded(basis @ masses)
+    return (.75 * protected + .25 * pooled).reshape(x.shape[1], hidden.shape[1])
+
+
 def hidden_adjustment(model, train_x, train_y):
     """Fit first-layer increments using only the current model and training rows."""
     y = np.asarray(train_y, dtype=float)

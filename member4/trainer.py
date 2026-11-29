@@ -14,7 +14,7 @@ import numpy as np
 
 from member4 import conditioning
 from member4.head_calibration import output_adjustment
-from member4.hidden_calibration import hidden_adjustment
+from member4.hidden_calibration import hidden_adjustment, lifecycle_adjustment
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
 from member4.strategy import (
@@ -257,13 +257,14 @@ def _better(value: float, current: float | None, direction: str) -> bool:
 
 
 def _repair_c_hidden(model, train_x, train_y, validation, full_validation,
-                     before, parent_metrics, max_regression, context):
+                     before, parent_metrics, max_regression, context, *, lifecycle=False):
     """Validate a small hidden-layer step against the actual selected checkpoint."""
     targets = np.asarray(full_validation.targets)
     bands = ((targets > 200) & (targets <= 300), targets > 300)
     if min(mask.sum() for mask in bands) < 32:
         return None, None, {"status": "insufficient_validation_support"}
-    delta = hidden_adjustment(model, train_x, train_y)
+    adjust = lifecycle_adjustment if lifecycle else hidden_adjustment
+    delta = adjust(model, train_x, train_y)
     if delta is None:
         return None, None, {"status": "insufficient_training_support"}
 
@@ -274,7 +275,9 @@ def _repair_c_hidden(model, train_x, train_y, validation, full_validation,
     previous_long = long_rmse(conditioning.predict(model, full_validation.features))
     audit = {"status": "kept_checkpoint", "before": before,
              "long_rmse_before": previous_long, "steps": []}
-    for fraction in (.5, .25, .125, .0625):
+    fractions = (1., .5, .25, .125) if lifecycle else (.5, .25, .125, .0625)
+    late_limit = before["rmse"] if lifecycle else before["rmse"] + .1
+    for fraction in fractions:
         if _wall_expired(context):
             break
         refined = deepcopy(model)
@@ -290,7 +293,7 @@ def _repair_c_hidden(model, train_x, train_y, validation, full_validation,
         metrics.update(full_rmse=full["rmse"], full_mae=full["mae"], worst_batch_rmse=worst)
         audit["steps"].append(dict(fraction=fraction, long_rmse=current_long, **metrics))
         if (full["rmse"] < before["full_rmse"] and all(a <= b for a, b in zip(current_long, previous_long))
-                and metrics["rmse"] <= before["rmse"] + .1 and worst <= before["worst_batch_rmse"] + .25
+                and metrics["rmse"] <= late_limit and worst <= before["worst_batch_rmse"] + .25
                 and _auxiliary_is_safe(metrics, parent_metrics, task_id="C", max_regression=max_regression)):
             metrics["nasa_score"] = nasa_asymmetric_score(validation.targets, pred)
             audit.update(status="accepted", fraction=fraction, after=metrics)
@@ -1334,15 +1337,18 @@ class CandidateTrainer:
                         trial["best_metrics"], trial["worst_batch_rmse"], parent_metrics, max_regression,
                     )
                     trial["output_calibration"] = audit
-                    if not _wall_expired(self.context):
+                    for repair_key in ("residual_repair", "lifecycle_repair"):
+                        if _wall_expired(self.context):
+                            break
                         current = refined if refined is not None else epoch_best
                         before = (audit["after"] if refined is not None else
                                   dict(trial["best_metrics"], worst_batch_rmse=trial["worst_batch_rmse"]))
                         repaired, repaired_predictions, repair_audit = _repair_c_hidden(
                             current, train_x, train_y, validation, full_validation,
                             before, parent_metrics, max_regression, self.context,
+                            lifecycle=(repair_key == "lifecycle_repair"),
                         )
-                        trial["residual_repair"] = repair_audit
+                        trial[repair_key] = repair_audit
                         if repaired is not None:
                             refined, predictions, audit = repaired, repaired_predictions, repair_audit
                     if refined is not None:

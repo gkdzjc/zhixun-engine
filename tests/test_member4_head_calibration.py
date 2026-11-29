@@ -3,12 +3,13 @@ from types import SimpleNamespace
 import numpy as np
 
 from member4.head_calibration import output_adjustment
-from member4.hidden_calibration import hidden_adjustment
+from member4.hidden_calibration import hidden_adjustment, lifecycle_adjustment
 
 
 def test_missing_life_band_skips_before_forward():
     assert output_adjustment(None, None, np.zeros(100)) is None
     assert hidden_adjustment(None, None, np.zeros(100)) is None
+    assert lifecycle_adjustment(None, None, np.zeros(100)) is None
 
 
 def test_hidden_adjustment_bounds_training_change_and_leaves_checkpoint_intact():
@@ -31,6 +32,10 @@ def test_hidden_adjustment_bounds_training_change_and_leaves_checkpoint_intact()
     change = ((used @ delta[:-1] + delta[-1]) * gradient).sum(axis=1)
     assert np.sqrt(np.mean(change**2)) <= 3.000001
     np.testing.assert_array_equal(w2, model.params["w2"])
+    step = lifecycle_adjustment(model, x, y)
+    assert step is not None and 0 < np.abs(step).max() <= .40000001
+    change = ((used @ step[:-1] + step[-1]) * gradient).sum(axis=1)
+    assert np.sqrt(np.mean(change**2)) <= 5.000001
 
 
 def test_head_step_respects_training_band_and_prediction_limits():
