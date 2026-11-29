@@ -14,6 +14,17 @@ A_BLOCKS = 16
 A_BLOCK_SIZE = 8
 
 
+def fit_bearing_normalizer(features: np.ndarray) -> dict:
+    """Fit a robust scale on training vibration snapshots for the B model."""
+    x = np.asarray(features, dtype=np.float64)
+    if x.ndim != 2 or x.shape[1] != 34 or not len(x):
+        raise ValueError("bearing normalization requires 34 vibration features")
+    lower, center, upper = np.percentile(x, [25, 50, 75], axis=0)
+    scale = (upper - lower) / 1.349
+    scale = np.where(scale > 1e-10, scale, np.maximum(x.std(axis=0), 1e-8))
+    return {"version": "bearing-asinh-v1", "center": center.tolist(), "scale": scale.tolist()}
+
+
 def _kmeans(settings: np.ndarray, clusters: int, seed: int = 42):
     """Small deterministic k-means implementation without a new runtime dependency."""
 
@@ -105,6 +116,10 @@ def model_inputs(model, features: np.ndarray) -> np.ndarray:
     """Map raw inputs into the parent model's existing normalized input space."""
 
     x = np.asarray(features, dtype=np.float64)
+    bearing = (getattr(model, "meta", {}) or {}).get("bearing_normalizer")
+    if bearing and bearing.get("version") == "bearing-asinh-v1":
+        transformed = np.arcsinh((x - np.asarray(bearing["center"])) / np.asarray(bearing["scale"]))
+        return model.mean + model.scale * transformed
     if (
         (getattr(model, "meta", {}) or {}).get("gas_sensor_normalizer")
         or {}
