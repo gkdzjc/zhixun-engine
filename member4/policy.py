@@ -80,6 +80,12 @@ POLICIES = {
         "probe_cooldown_rounds": 8,
         "idle_max_candidates": 1,
         "idle_max_epochs": 20,
+        # A new batch alone is not evidence that another 20-epoch search is
+        # worthwhile.  Two clean data-driven updates and a short cooldown cap
+        # repeated training when the late-life metric has not degraded.
+        "idle_update_interval": 2,
+        "search_failure_limit": 2,
+        "search_failure_cooldown_rounds": 3,
         "task_type": "regression",
         "metric_name": "rmse",
         "metric_direction": "minimize",
@@ -99,9 +105,11 @@ POLICIES = {
             "RUL≤300的末期数据，并在RUL≤200的验证切片上逐epoch选择、门控和审计"
             "最差unit；仍从官方父检查点续训。候选使用当前样本settings识别6个"
             "工况、分工况标准化并截断传感器z值到±2.5，学习率0.012，最多20个"
-            "epoch。完整生命周期RMSE不得高于父模型。不得使用发动机编号、循环号、"
-            "历史窗口或隐藏集统计量。无退化但update_hint给出搜索时执行该候选，"
-            "晚期验证RMSE没有改善再由门控拒绝。"
+            "epoch。必须沿用父检查点的mean/scale，不得重拟合输入标准化；完整"
+            "生命周期RMSE只作为独立非退化审计，不得与末期RMSE直接比较。不得"
+            "使用发动机编号、循环号、历史窗口或隐藏集统计量。无退化且没有新数据"
+            "时不训练；有新增数据也最多每2轮做一次1候选×20epoch的有界更新，"
+            "连续2次无提升后冷却3轮。"
         ),
     },
 }
@@ -122,6 +130,8 @@ def policy_hints(dataset_key: str, *, replay_available: bool = False, strategy_s
     result["guidance"] += (
         "稳定且无新数据时，探测资格由成员5执行层校验：每4轮允许1候选1epoch，"
         "CPU至少剩余25%；连续2次实际探测未提升后冷却8轮。"
+        "C 在成绩未降时不因“有新数据”自动执行全量搜索；普通更新至少间隔"
+        "2轮且只跑1个候选，连续2次未上线后冷却3轮。"
     )
     result["replay_available"] = bool(replay_available)
     if strategy_stats:
@@ -314,7 +324,6 @@ def candidate_plans(
                 "name": "full-selected",
                 "action": "retrain_full",
                 "max_epochs": min(8, max_epochs),
-                "input_refit": True,
             },
             {
                 "name": "recent-selected",
@@ -322,7 +331,6 @@ def candidate_plans(
                 "window_ratio": window,
                 "window_mode": "global",
                 "max_epochs": min(8, max_epochs),
-                "input_refit": True,
             },
             # Averaging the two epochs gave the best local combination
             # (mean 52.87 -> 51.83, worst unit FD004|179 132.84 -> 128.45);

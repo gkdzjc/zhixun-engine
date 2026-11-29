@@ -183,7 +183,7 @@ def test_candidate_portfolio_uses_bounded_idle_search():
     assert plans[0]["condition_norm"] is True
     assert plans[0]["max_training_rul"] == 300
     assert plans[0]["condition_clusters"] == 6
-    assert plans[1]["input_refit"] is True
+    assert "input_refit" not in plans[1]
     assert POLICIES["C"]["idle_max_candidates"] == 1
     assert POLICIES["C"]["idle_max_epochs"] == 20
 

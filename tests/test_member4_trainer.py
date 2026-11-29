@@ -403,7 +403,7 @@ def test_policy_hints_are_task_specific():
     )
     assert (
         trainer.policy_hints("C")["policy_version"]
-        == "member4-late-life-champion-challenger-v5"
+        == "member4-late-life-champion-challenger-v6"
     )
 
 

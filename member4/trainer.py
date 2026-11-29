@@ -987,14 +987,6 @@ class CandidateTrainer:
                     if train_groups is not None:
                         train_groups = np.asarray(train_groups)[selected]
                     trial["max_training_rul"] = max_training_rul
-                if plan.get("input_refit"):
-                    # Member4's C plan refits the input scaler on the current
-                    # training projection; validation/hidden rows are never used.
-                    model.mean = np.asarray(train_x, dtype=np.float64).mean(axis=0)
-                    model.scale = np.asarray(train_x, dtype=np.float64).std(axis=0)
-                    model.scale[model.scale < 1e-12] = 1.0
-                    model.validate()
-                    trial["input_refit"] = True
                 sample_weight = self._sample_weights(
                     bundle, train_y, plan.get("weighting"), groups=train_groups
                 )
@@ -1338,7 +1330,6 @@ class CandidateTrainer:
                 "learning_rate": float(selected.meta["learning_rate"]),
                 "batch_size": int(selected.meta["batch_size"]),
                 "seed": int(selected.meta["seed"]),
-                "input_refit": bool(selected_plan.get("input_refit", False)),
                 "new_rows_fraction": round(new_fraction, 6),
                 "replay_rows_used": 0 if replay is None else len(replay["features"]),
                 "replay_rows_saved": replay_rows,
