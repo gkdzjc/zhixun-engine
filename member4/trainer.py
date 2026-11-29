@@ -1025,7 +1025,7 @@ class CandidateTrainer:
                 for epoch in range(1, plan["max_epochs"] + 1):
                     if _wall_expired(self.context):
                         break
-                    if epoch == 5 and plan.get("condition_norm") and plan.get("weighting") == "c_lifecycle":
+                    if epoch == 9 and plan.get("condition_norm") and plan.get("weighting") == "c_lifecycle":
                         sample_weight, residual = conditioning.long_life_training_weights(
                             model, train_x, train_y, sample_weight
                         )
