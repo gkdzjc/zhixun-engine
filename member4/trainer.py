@@ -1097,27 +1097,48 @@ class CandidateTrainer:
                             "swa", "anchor_lambda", "augment"):
                     if key in plan:
                         trial[key] = plan[key]
+                curriculum = (plan["name"] == "condition-full-lifecycle"
+                              and getattr(self.context, "round_index", None) == 1
+                              and plan["max_epochs"] >= 14
+                              and np.any(train_y <= 300) and np.any(train_y > 300))
+                epoch_x, epoch_y, epoch_weights = train_x, train_y, sample_weight
+                warm_epochs = 9
+                if curriculum:
+                    horizon = train_y <= 300
+                    epoch_x, epoch_y, epoch_weights = train_x[horizon], train_y[horizon], None
+                    model.meta["learning_rate"] = .012
+                    trial.update(swa=False, learning_rate=.012, weighting="late_then_full")
+                    trial["curriculum"] = {"warm_epochs": warm_epochs, "max_warm_rul": 300,
+                                           "warm_rows": len(epoch_y), "warm_lr": .012,
+                                           "full_lr": .003, "long_weight": .5}
+                    plan = dict(plan, swa=False, learning_rate=.012, weighting="late_then_full",
+                                curriculum=trial["curriculum"], correction_learning_rate=.003)
                 for epoch in range(1, plan["max_epochs"] + 1):
                     if _wall_expired(self.context):
                         break
-                    if epoch == 9 and plan.get("condition_norm") and plan.get("weighting") == "c_lifecycle":
+                    if curriculum and epoch == warm_epochs + 1:
+                        epoch_x, epoch_y = train_x, train_y
+                        epoch_weights = np.where(train_y <= LATE_LIFE_MAX_RUL, 1., .5)
+                        model.meta["learning_rate"] = .003
+                    elif not curriculum and epoch == 9 and plan.get("condition_norm") and plan.get("weighting") == "c_lifecycle":
                         sample_weight, residual = conditioning.long_life_training_weights(
                             model, train_x, train_y, sample_weight
                         )
                         trial["training_high_rul_residual"] = residual
+                        epoch_weights = sample_weight
                         if "correction_learning_rate" in plan:
                             model.meta["learning_rate"] = plan["correction_learning_rate"]
                             trial["correction_learning_rate"] = model.meta["learning_rate"]
                     losses = model.fit(
-                        train_x,
-                        train_y,
+                        epoch_x,
+                        epoch_y,
                         1,
-                        sample_weight=sample_weight,
+                        sample_weight=epoch_weights,
                         anchor_params=anchor_params if use_anchor else None,
                         anchor_lambda=anchor_lambda if use_anchor else 0.0,
                     )
-                    total_row_epochs += len(train_x)
-                    if plan.get("swa"):
+                    total_row_epochs += len(epoch_x)
+                    if plan.get("swa") and not curriculum:
                         snapshots.append(
                             {name: value.copy() for name, value in model.params.items()}
                         )
@@ -1178,7 +1199,7 @@ class CandidateTrainer:
                     )
                     selection_score = _selection_score(validation.task_id, mean_delta, parent_full_metrics,
                                                        metrics, group_info, worst_penalty, parent_worst_batch, worst_batch)
-                    if _prefer_candidate(
+                    if (not curriculum or epoch > warm_epochs) and _prefer_candidate(
                         selection_score,
                         gate_safe,
                         epoch_best_selection,
@@ -1328,7 +1349,7 @@ class CandidateTrainer:
                             trial["degraded_delta"] = swa_group["degraded_delta"]
                             trial["group_count"] = swa_group["group_count"]
                         trial["swa"]["selected"] = True
-                if (plan["name"] == "condition-full-lifecycle" and metric_name == "rmse"
+                if (not curriculum and plan["name"] == "condition-full-lifecycle" and metric_name == "rmse"
                         and getattr(self.context, "round_index", None) == 1
                         and epoch_best_safe and trial["epochs_run"] >= 9
                         and not _wall_expired(self.context)):

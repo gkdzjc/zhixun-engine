@@ -433,6 +433,20 @@ def test_c_adaptive_candidate_uses_condition_normalization():
     assert "condition_normalizer" in continued.meta
 
 
+def test_c_full_first_round_selects_an_epoch_after_long_life_rows_return():
+    model, bundle, active, context, _ = load_case(*PACKAGES[2])
+    context.round_index = 1
+    candidate = make_trainer(context).train_candidate(
+        bundle, make_decision(action="adaptive_update", seed=model.meta["seed"],
+                              max_candidates=1, max_epochs=14), active, budget(),
+    )
+    trial = candidate.config["trials"][0]
+    assert trial["curriculum"]["warm_rows"] == int((bundle.targets <= 300).sum())
+    assert trial["curriculum"]["warm_epochs"] < trial["best_epoch"] <= 14
+    assert candidate.config["weighting"] == "late_then_full"
+    assert candidate.config["swa"] is False
+
+
 def test_strategy_history_can_promote_optional_replay_candidate():
     plans = candidate_plans(
         "B",
