@@ -988,11 +988,24 @@ class CandidateTrainer:
         parent_path = Path(self.context.checkpoint_path)
         total_row_epochs = 0
         total_cpu = 0.0
-        for plan in plans:
+        for slot, plan in enumerate(plans, start=1):
             if _wall_expired(self.context):
                 break
             budget.begin_training_trial()
             started = time.process_time()
+            replaced_plan = None
+            if (parent_full_metrics is not None and metric_name == "rmse"
+                    and (getattr(self.context, "round_index", None) or 0) > 1
+                    and slot == len(plans) and selected is not None and not selected_safe
+                    and selected_metrics["rmse"] < parent_score
+                    and selected_metrics["full_rmse"] > parent_full_metrics["rmse"]):
+                # The earlier candidate helped late life but failed the full-life audit.
+                # Spend the remaining slot on a small update from the same parent.
+                replaced_plan = plan["name"]
+                plan = {"name": "condition-anchored-short", "action": "retrain_full",
+                        "max_epochs": min(3, max_epochs), "learning_rate": .0001,
+                        "anchor_lambda": .001, "condition_norm": True,
+                        "condition_clusters": 6, "condition_sensor_clip": 2.5}
             worst_penalty = float(plan.get("worst_penalty", 0.0))
             trial = {
                 "name": plan["name"],
@@ -1003,6 +1016,8 @@ class CandidateTrainer:
             }
             if plan.get("data_mode"):
                 trial["data_mode"] = plan["data_mode"]
+            if replaced_plan is not None:
+                trial["replaced_plan"] = replaced_plan
             if worst_penalty > 0:
                 trial["worst_penalty"] = worst_penalty
             epoch_best = None

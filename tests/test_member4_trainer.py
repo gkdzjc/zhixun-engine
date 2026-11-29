@@ -456,6 +456,23 @@ def test_c_full_first_round_selects_an_epoch_after_long_life_rows_return():
     assert candidate.config["swa"] is False
 
 
+def test_c_shift_short_update_passes_existing_gate_with_two_slots(tmp_path, monkeypatch):
+    from member2 import compare
+    from member4.policy import POLICIES
+
+    monkeypatch.setitem(POLICIES["C"], "max_candidates", 2)
+    monkeypatch.setattr(compare, "_PREPARED", {})
+    checkpoint, initial, stages = compare.stream_c(Path(PACKAGES[2][1]), 5, tmp_path)
+    rows = compare.run(
+        "m2_adaptive", "C", (checkpoint, initial, stages[:2]), 5, tmp_path,
+        budget_cfg={"max_training_trials_per_stage": 2},
+    )
+    assert rows[0]["plan"] == "condition-full-lifecycle"
+    assert rows[1]["error"] is None
+    assert rows[1]["plan"] == "condition-anchored-short"
+    assert rows[1]["gate"] == "promote"
+
+
 def test_strategy_history_can_promote_optional_replay_candidate():
     plans = candidate_plans(
         "B",
