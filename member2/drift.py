@@ -228,10 +228,19 @@ class DriftDiagnoser:
         no_new_rows = mask is not None and len(mask) == len(x) and not mask.any()
         new_fraction = (float(mask.mean()) if split == "old_vs_new_train"
                         else 0.0 if no_new_rows else None)
-        stable_streak = _stable_streak(getattr(ctx, "round_log", []))
-        probe_due = bool(
-            no_new_rows and PROBE_INTERVAL > 0 and stable_streak >= PROBE_INTERVAL - 1
+        round_log = list(getattr(ctx, "round_log", []) or [])
+        stable_streak = _stable_streak(round_log)
+        previous_pause = self._probe_pause()
+        probe_due, probe_pause = _probe_schedule(
+            round_index=getattr(ctx, "round_index", 0),
+            no_new_rows=no_new_rows,
+            stable_streak=stable_streak,
+            failed_rounds=_failed_probe_rounds(round_log),
+            policy=getattr(ctx, "training_policy", {}) or {},
+            pause=previous_pause,
         )
+        if probe_pause != previous_pause:
+            self._save_probe_pause(probe_pause)
         recommendation, epochs, why = self._recommend(severity, cov, exhausted, ref_source, cpu_share_left,
                                                       no_new_rows=no_new_rows,
                                                       new_fraction=new_fraction,
@@ -263,6 +272,8 @@ class DriftDiagnoser:
             "rows": {"total": int(len(x)), "new": int(len(x_new)) if x_new is not None else 0},
             "signals": {k: (_r(v) if isinstance(v, float) else v) for k, v in cov.items()},
             "top_features": top, "rule": why, "epochs_hint": epochs,
+            "probe_due": probe_due,
+            "probe_state": probe_pause,
             "model_seed": _model_seed(model),
             "new_fraction": _r(new_fraction) if new_fraction is not None else None,
             "update_hint": _update_hint(severity, recommendation, ctx, cpu_share_left,
@@ -463,6 +474,17 @@ class DriftDiagnoser:
         except ValueError:
             return default
 
+    def _probe_pause(self) -> dict:
+        """Persisted cooldown state: ``{"until": round, "seen": last_failed_round}``."""
+        value = self._state("probe.json", {})
+        return value if isinstance(value, dict) else {}
+
+    def _save_probe_pause(self, value):
+        slot = self._slot()
+        if slot is None or not isinstance(value, dict):
+            return
+        (slot / "probe.json").write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
     def _remember(self, ctx, severity, primary, cov, recommendation):
         slot = self._slot()
         entry = {"round": getattr(ctx, "round_index", None), "severity": severity,
@@ -566,8 +588,90 @@ LIGHT_SEARCH = {"max_candidates": 1, "max_epochs": 1}
 SMALL_NEW_FRACTION = 0.005
 FULL_SEARCH_FRACTION = 0.05
 # After this many trailing no_update rounds without new data, ask for one bounded
-# probe so rounds 2..N do not blindly reuse the round-1 checkpoint.
-PROBE_INTERVAL = 4
+# probe so rounds 2..N do not blindly reuse the round-1 checkpoint.  The trainer's
+# task policy can override the cadence (``probe_interval`` / ``probe_max_failures``
+# / ``probe_cooldown_rounds``); ``probe_interval = 0`` disables probing.
+DEFAULT_PROBE_INTERVAL = 4
+DEFAULT_PROBE_MAX_FAILURES = 2
+DEFAULT_PROBE_COOLDOWN_ROUNDS = 4
+PROBE_INTERVAL = DEFAULT_PROBE_INTERVAL
+
+
+def _probe_settings(policy) -> tuple[int, int, int]:
+    """(interval, max_failures, cooldown_rounds) from the trainer's task policy."""
+    policy = policy if isinstance(policy, dict) else {}
+    nested = policy.get("probe") if isinstance(policy.get("probe"), dict) else {}
+
+    def _int(key, default):
+        value = policy.get(key, nested.get(key, default))
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    interval = _int("probe_interval", DEFAULT_PROBE_INTERVAL)
+    if interval < 0:
+        interval = 0
+    max_failures = _int("probe_max_failures", DEFAULT_PROBE_MAX_FAILURES)
+    cooldown = _int("probe_cooldown_rounds", DEFAULT_PROBE_COOLDOWN_ROUNDS)
+    return (
+        interval,
+        max_failures if max_failures >= 1 else DEFAULT_PROBE_MAX_FAILURES,
+        cooldown if cooldown >= 1 else DEFAULT_PROBE_COOLDOWN_ROUNDS,
+    )
+
+
+def _failed_probe_rounds(round_log) -> list[int]:
+    """Rounds of recent failed probes, newest first.
+
+    Idle no_update rounds between probes do not reset the count; a successful
+    probe or a real (non-probe) training update does.
+    """
+    failures = []
+    for item in reversed(list(round_log or [])):
+        if not isinstance(item, dict):
+            break
+        if item.get("probe"):
+            if item.get("final_action") in ("reject", "keep", "failed"):
+                try:
+                    failures.append(int(item.get("round", 0) or 0))
+                except (TypeError, ValueError):
+                    failures.append(0)
+                continue
+            break
+        if item.get("action") not in ("no_update", None):
+            break
+    return failures
+
+
+def _probe_schedule(*, round_index, no_new_rows, stable_streak, failed_rounds, policy, pause):
+    """Decide this round's probe and the cooldown state to persist.
+
+    Two failed probes set a cooldown of ``cooldown_rounds``.  After the cooldown
+    the counter only counts failures newer than the last one already accounted
+    for, so two *new* failures are required before pausing again.
+    """
+    interval, max_failures, cooldown = _probe_settings(policy)
+    current = int(round_index or 0)
+    state = dict(pause) if isinstance(pause, dict) else {}
+    try:
+        seen = int(state.get("seen", -1))
+    except (TypeError, ValueError):
+        seen = -1
+    new_failures = sorted(
+        int(value) for value in (failed_rounds or []) if int(value) > seen
+    )
+    if interval > 0 and len(new_failures) >= max_failures:
+        state = {"until": current + cooldown, "seen": max(new_failures)}
+    try:
+        until = int(state.get("until", 0) or 0)
+    except (TypeError, ValueError):
+        until = 0
+    in_cooldown = bool(until and current < until)
+    due = bool(
+        no_new_rows and interval > 0 and stable_streak >= interval - 1 and not in_cooldown
+    )
+    return due, state
 
 
 def _stable_streak(round_log) -> int:

@@ -139,7 +139,7 @@ Artifact：model-2
 - 训练集行身份用 64 位截断哈希存 `rows.npz`，C 的状态从约 9.3 MB 降到约 1.1 MB；
 - SwanLab 0.10.5 作为运行时依赖打进镜像（与成员4分支一致）；比赛运行默认离线，只有 `SWANLAB_MODE=online` 时才上传；
 - 小新数据节奏：`<0.5%` no_update，`0.5%–5%` 1×1 + replay/anchor，`>5%` 或明显退化完整搜索。
-- 稳定轮探测：连续 3 轮 no_update 后给一次 1×1 探测；B 用最近 10% 尾部 1 epoch（实测 461.75→458.56），C 用 recent-selected 1 epoch，避免第 2–10 轮完全沿用第一轮模型。
+- 稳定轮探测：连续 3 轮 no_update 后给一次 1×1 探测；B 用最近 10% 尾部 1 epoch（实测 461.75→458.56），C 用 recent-selected 1 epoch，避免第 2–10 轮完全沿用第一轮模型。节奏由任务策略的 `probe_interval` / `probe_max_failures` / `probe_cooldown_rounds` 控制（A/B 4/2/4，C 4/2/6；C 原先关闭）；连续两次探测被门控拒绝后暂停几轮，冷却结束后需要再有两次新失败才再次暂停，RMSE/MAE/NASA 的 2% 门控容差不变。
 
 第 1 轮本地对照（平台行、无 `meta`）：B 的剪枝候选（24→8 隐藏单元，最近 50%，
 5 epoch）把平均 RMSE 从 `681.16` 降到 `459.76`，最差批次从 `1064.97` 降到

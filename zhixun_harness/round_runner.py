@@ -362,6 +362,9 @@ def _round_summary(rnd, diagnosis, decision, final_action, current, evaluation, 
         "drift_type": getattr(diagnosis, "drift_type", None),
         "severity": notes.get("severity"),
         "metric": notes.get("metric"),
+        # Member 2's bounded idle probe: member 2 reads this back to apply the
+        # "two failed probes -> cooldown" rule.
+        "probe": bool(notes.get("probe_due")),
         "parent_metrics": {k: round(float(v), 6) for k, v in dict(current or {}).items()},
         "parent_artifact_id": str(rnd.parent.artifact_id),
     }

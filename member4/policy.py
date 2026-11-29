@@ -20,6 +20,11 @@ POLICIES = {
         # per-epoch validation selection reached mean F1 0.940 vs 0.926 at 5 epochs;
         # CPU stayed under 4 s per run, far below the 3600 s budget.
         "max_epochs": 20,
+        # Idle probe cadence (member2 reads these): try a bounded update after
+        # 3 stable rounds; two failed probes pause it for a few rounds.
+        "probe_interval": 4,
+        "probe_max_failures": 2,
+        "probe_cooldown_rounds": 4,
         "window_mode": "global",
         "weighting": "class_balance",
         "guidance": (
@@ -34,6 +39,10 @@ POLICIES = {
         "allowed_actions": ("no_update", "adaptive_update"),
         "max_candidates": 3,
         "max_epochs": 5,
+        # Same bounded-probe cadence as A; the gate still rejects regressions.
+        "probe_interval": 4,
+        "probe_max_failures": 2,
+        "probe_cooldown_rounds": 4,
         "window_ratio": 0.3,
         "window_mode": "global",
         "weighting": "none",
@@ -58,6 +67,13 @@ POLICIES = {
         # and full data reached 51.78 at epoch 7.  Selecting over up to 8 epochs
         # (member4's cap) recovers that gain; early stopping would miss it.
         "max_epochs": 8,
+        # C used to disable idle probing (probe_interval = 0) to protect the NASA
+        # asymmetric score.  Allow bounded attempts instead: two rejected probes
+        # pause probing for longer than A/B, while RMSE/MAE/NASA gate tolerance
+        # (2%) is unchanged.
+        "probe_interval": 4,
+        "probe_max_failures": 2,
+        "probe_cooldown_rounds": 6,
         "window_ratio": 0.2,
         "window_mode": "global",
         "weighting": "none",
