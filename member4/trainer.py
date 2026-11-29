@@ -86,8 +86,9 @@ def _metric_scores(task_type, targets, predictions, classes) -> dict[str, float]
     return metrics
 
 
-def _validation_metrics(model, bundle) -> dict[str, float]:
-    predictions = conditioning.predict(model, bundle.features)
+def _validation_metrics(model, bundle, *, predictions=None) -> dict[str, float]:
+    if predictions is None:
+        predictions = conditioning.predict(model, bundle.features)
     metrics = _metric_scores(
         bundle.task_type,
         bundle.targets,
@@ -965,7 +966,8 @@ class CandidateTrainer:
         budget.check_cpu(estimated_cpu)
 
         parent_model = import_baselines().model.Model.load(self.context.checkpoint_path)
-        parent_metrics = _validation_metrics(parent_model, validation)
+        parent_predictions = conditioning.predict(parent_model, validation.features)
+        parent_metrics = _validation_metrics(parent_model, validation, predictions=parent_predictions)
         if (str(bundle.task_id) == "C" and max_candidates == max_epochs == 1
                 and (getattr(self.context, "round_index", None) or 0) > 1
                 and plans[0]["name"] == "light-recent"
@@ -974,7 +976,7 @@ class CandidateTrainer:
                     bundle.targets <= 200, (bundle.targets > 200) & (bundle.targets <= 300),
                     bundle.targets > 300)) >= 32):
             plans = [{"name": "lifecycle-consensus", "action": "retrain_full", "max_epochs": 1,
-                      "learning_rate": .00005, "weighting": "c_refresh_midlife",
+                      "learning_rate": .0001, "weighting": "c_refresh_midlife",
                       "anchor_lambda": .001, "worst_penalty": .5}]
         parent_full_metrics = (
             _validation_metrics(parent_model, full_validation)
@@ -983,8 +985,6 @@ class CandidateTrainer:
             else None
         )
         parent_score = float(parent_metrics[metric_name])
-        # The parent never changes during the search, so predict it once.
-        parent_predictions = conditioning.predict(parent_model, validation.features)
         parent_worst_batch = (
             _worst_batch_rmse(validation.targets, parent_predictions)
             if validation.task_type == "regression" and metric_name == "rmse"
