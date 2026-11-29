@@ -24,6 +24,7 @@ from zhixun_harness.hashing import canonical_sha256
 
 
 ROBUSTNESS_SCHEMA = "member5-robustness.v1"
+GROUP_AUDIT_SCHEMA = "member5-group-audit.v1"
 DEFAULT_FOLDS = 2
 
 
@@ -77,6 +78,137 @@ def split_bundle_folds(bundle: StageBundle, folds: int = DEFAULT_FOLDS) -> list[
         )
         result.append(replace(fold, canonical_sha256=canonical_sha256(fold)))
     return result
+
+
+def evaluate_group_audit(
+    *,
+    checkpoint_evaluator: Callable,
+    baseline_path,
+    candidate_path,
+    bundle: StageBundle,
+    metric_name: str,
+    direction: str,
+    max_groups: int = 256,
+    max_fold_regression: float = 0.02,
+) -> dict:
+    """Evaluate parent and candidate on every provenance group.
+
+    B/C group ids are bearings/units after ``WorkspaceV2Source`` maps ``meta``.
+    The result names the worst group explicitly; it is reporting evidence and
+    never changes the promotion decision.
+    """
+
+    if direction not in ("maximize", "minimize"):
+        raise ValueError("direction must be maximize or minimize")
+    if bundle.targets is None:
+        raise ValueError("labeled validation data is required")
+    if type(max_groups) is not int or max_groups < 1:
+        raise ValueError("max_groups must be a positive integer")
+    if max_fold_regression < 0:
+        raise ValueError("max_fold_regression must be non-negative")
+    groups = list(bundle.group_ids)
+    if len(groups) != bundle.sample_count:
+        raise ValueError("bundle group_ids do not match sample_count")
+    unique = sorted(set(groups))
+    if not unique:
+        return {
+            "schema_version": GROUP_AUDIT_SCHEMA,
+            "status": "insufficient",
+            "reason": "validation has no groups",
+            "groups": [],
+            "worst_group": None,
+        }
+    if len(unique) > max_groups:
+        return {
+            "schema_version": GROUP_AUDIT_SCHEMA,
+            "status": "insufficient",
+            "reason": f"{len(unique)} groups exceeds max_groups={max_groups}",
+            "groups": [],
+            "worst_group": None,
+        }
+
+    records = []
+    warnings = []
+    for index, group in enumerate(unique, 1):
+        positions = np.asarray(
+            [position for position, value in enumerate(groups) if value == group],
+            dtype=np.int64,
+        )
+        targets = None if bundle.targets is None else np.asarray(bundle.targets)[positions]
+        subset = replace(
+            bundle,
+            stage_id=f"{bundle.stage_id}-group-{index:04d}",
+            sample_count=int(len(positions)),
+            ids=tuple(bundle.ids[position] for position in positions),
+            group_ids=tuple(bundle.group_ids[position] for position in positions),
+            features=np.asarray(bundle.features)[positions],
+            targets=targets,
+            eval_ids=(),
+            eval_features=None,
+            eval_targets=None,
+            eval_group_ids=(),
+        )
+        subset = replace(subset, canonical_sha256=canonical_sha256(subset))
+        baseline = checkpoint_evaluator(baseline_path, subset)
+        candidate = checkpoint_evaluator(candidate_path, subset)
+        if metric_name not in baseline or metric_name not in candidate:
+            warnings.append(f"group {group!r} is missing {metric_name}")
+            delta = None
+        else:
+            delta = _metric_delta(baseline, candidate, metric_name, direction)
+        records.append(
+            {
+                "group": group,
+                "samples": int(len(positions)),
+                "baseline": dict(baseline),
+                "candidate": dict(candidate),
+                "delta": None if delta is None else float(delta),
+            }
+        )
+        if delta is not None and delta < -max_fold_regression:
+            warnings.append(
+                f"group {group!r} regressed by {-delta:.6f} beyond {max_fold_regression:.6f}"
+            )
+        elif delta is not None and delta <= 0:
+            warnings.append(f"group {group!r} did not improve ({delta:+.6f})")
+
+    scored = [item for item in records if item["delta"] is not None]
+    worst = min(scored, key=lambda item: item["delta"]) if scored else None
+    # ``worst_group`` above is the most degraded group (regression audit).  The
+    # platform also scores the worst absolute batch/group, so report that
+    # separately: minimize -> highest candidate value, maximize -> lowest.
+    valued = [item for item in scored if metric_name in item["candidate"]]
+    worst_absolute = None
+    if valued:
+        if direction == "minimize":
+            worst_absolute = max(valued, key=lambda item: item["candidate"][metric_name])
+        else:
+            worst_absolute = min(valued, key=lambda item: item["candidate"][metric_name])
+    return {
+        "schema_version": GROUP_AUDIT_SCHEMA,
+        "status": "robust" if not warnings else "warning",
+        "reason": "; ".join(warnings) if warnings else "all groups improved",
+        "metric_name": metric_name,
+        "direction": direction,
+        "group_count": len(records),
+        "groups": records,
+        "worst_group": worst,
+        "worst_absolute_group": worst_absolute,
+    }
+
+
+def format_group_summary(result: dict, limit: int = 500) -> str:
+    worst = result.get("worst_group") or {}
+    delta = worst.get("delta")
+    text = (
+        f"[groups] status={result.get('status', 'unknown')}; "
+        f"groups={result.get('group_count', len(result.get('groups', [])))}; "
+        f"worst={worst.get('group', 'n/a')}; "
+        f"worst_delta={'n/a' if delta is None else f'{float(delta):+.6f}'}; "
+        f"worst_abs={((result.get('worst_absolute_group') or {}).get('group') or 'n/a')}; "
+        f"reason={result.get('reason', '')}"
+    )
+    return text[:limit]
 
 
 def _metric_delta(

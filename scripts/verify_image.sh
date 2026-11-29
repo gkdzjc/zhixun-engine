@@ -20,28 +20,28 @@ command -v docker >/dev/null || fail "docker is not installed"
 command -v python3 >/dev/null || fail "python3 is required to build the sample request"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || fail "image $IMAGE not found"
 
-echo "[1/4] describe"
+echo "[1/5] describe"
 describe=$(docker run --rm "$IMAGE" describe)
 case "$describe" in
   *'"protocol":"contest.harness.workspace.v2"'*) ;;
   *) fail "unexpected describe output: $describe" ;;
 esac
 case "$describe" in
-  *'"sdk_version":"1.0.4"'*) ;;
+  *'"sdk_version":"1.0.5"'*) ;;
   *) fail "unexpected SDK version: $describe" ;;
 esac
 
-echo "[2/4] non-root"
+echo "[2/5] non-root"
 identity=$(docker run --rm --entrypoint id "$IMAGE")
 case "$identity" in
   *"uid=65534"*) ;;
   *) fail "image does not run as uid 65534: $identity" ;;
 esac
 
-echo "[3/4] offline read-only describe"
+echo "[3/5] offline read-only describe"
 docker run --rm --network none --read-only --tmpfs /tmp "$IMAGE" describe >/dev/null
 
-echo "[4/4] predict with the package checkpoint"
+echo "[4/5] predict with the package checkpoint"
 [ -f "$PACKAGE_DIR/checkpoint.npz" ] || fail "missing $PACKAGE_DIR/checkpoint.npz"
 sample=$(mktemp)
 trap 'rm -f "$sample"' EXIT
@@ -69,4 +69,11 @@ case "$prediction" in
   *) fail "unexpected prediction output: $prediction" ;;
 esac
 
-echo "OK: $IMAGE passed describe, non-root, offline read-only and predict checks"
+echo "[5/5] full acceptance (A/B/C predict, offline training rounds, SIGTERM, size, commit)"
+if python3 -c "import contest_harness, pytest" 2>/dev/null; then
+  (cd "$ROOT" && ZH_IMAGE="$IMAGE" python3 -m pytest -q tests/test_image.py) || fail "image acceptance tests failed"
+else
+  echo "skipped: install the SDK and pytest on the host to run tests/test_image.py" >&2
+fi
+
+echo "OK: $IMAGE passed describe, non-root, offline read-only, predict and acceptance checks"

@@ -184,6 +184,17 @@ def test_rollback_and_no_update_cannot_select_candidate_artifact():
     }
 
 
+def test_local_simulation_must_not_become_final_evidence():
+    record = adaptive_record()
+    record["provenance"] = {"kind": "local-simulated"}
+    summary = summarize_record(record)
+    assert summary["runtime_status"] == "pass"
+    assert summary["evidence_status"] == "pending"
+    assert "LOCAL_SIMULATION" in {
+        item["code"] for item in summary["findings"]
+    }
+
+
 def test_report_writes_json_markdown_and_csv(tmp_path):
     records = tmp_path / "records"
     records.mkdir()

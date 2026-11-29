@@ -9,15 +9,29 @@
 - `member5.record:write_round_record()`：每轮生成不可覆盖的本地 JSON 记录，
   默认离线；设置 `SWANLAB_MODE=online` 时尝试上传 SwanLab。
 - `member5.robustness`：按分组确定性拆分验证集，分别比较父模型和候选模型。
-  它只记录稳健性风险，不擅自改变现有 `promote / rollback` 结论。
+  `worst_group` 是最多退化的组（回归审计），`worst_absolute_group` 是候选下
+  绝对指标最差的组（平台 worst 口径）。它只记录稳健性风险，不擅自改变现有
+  `promote / rollback` 结论。
 - `member5.metrics`：生成分类逐类 precision/recall/F1、Macro 指标和混淆矩阵；
-  回归额外记录最差批次 RMSE/MAE。详细指标保存在独立审计文件中，不改变门控。
+  回归额外记录最差批次 RMSE/MAE；C 还按成员4同口径计算 NASA 非对称分数
+  （`exp(-d/13)-1` / `exp(d/10)-1`，指数裁剪到 ±50 后取平均）。NASA 作为
+  辅助指标参与门控，默认相对容差 2%（`gate.max_regression`）；成员4 在逐
+  epoch/跨计划选择时也优先 gate-safe 候选。其余详细指标保存在独立审计文件中。
 - `member5.audit`：检查父/候选哈希、真实调用 ID、指标方向、门控理由和
   自适应候选试验，并生成 Markdown、CSV、JSON 三种验收汇总。
 - `member5.offline_acceptance`：分离断网运行状态和 SwanLab 公开证据，
   无需人工输入即可给出 `pass / fail`。
 - `member5.swanlab_export`：比赛运行结束后，在联网机器上把本地 JSON 单独
-  导出为公开实验，不进入比赛运行流程。
+  导出为公开实验，不进入比赛运行流程。SwanLab config 和 metrics 同时带上
+  成员4的训练诊断：选中的计划、窗口/加权/SWA/anchor、剪枝 `keep`、训练行数、
+  实际 epoch、最差组变化和选择分数。
+- `scripts/run_local_harness_e2e.py`：无网络运行 A/B/C 本地全系统试跑。
+  第 1 轮可触发真实成员 4 候选，后续轮次验证 `no_update`。记录标记为
+  `local-simulated`，SwanLab 导出器会拒绝发布。
+- `member5.evidence_bundle`：把多个证据目录合并为 A/B/C 总表，检查重复记录、
+  来源类型和 Git 提交是否一致。
+- `member5.swanlab_reconcile`：SwanLab 上传完成后，把公开链接回填到本地 JSON
+  并重新计算验收状态。
 
 门控不会修改当前模型。候选失败或未达到门控要求时返回 `rollback`，编排器继续
 选择父产物。
@@ -100,8 +114,25 @@ python -m member5.offline_acceptance \
   --min-rounds 10 \
   --require-action no_update \
   --require-action promote \
-  --require-action rollback
+  --require-action reject
 ```
+
+`--require-action` 既可以写决策动作（`adaptive_update`、`rollback` …），也可以写最终结果。
+最终结果（`final_action`）的含义：
+
+| 值 | 含义 |
+| --- | --- |
+| `no_update` | 本轮不训练，保留父模型 |
+| `promote` | 候选通过门控并上线 |
+| `keep` | 候选不比父模型差，但没有足够提升；保留父模型（门控 `keep`） |
+| `reject` | 候选更差或辅助指标退化，被拒绝；保留父模型（门控 `rollback`） |
+| `rollback` | 只指恢复一个曾经上线的历史模型（门控在当前验证集上复核过） |
+| `failed` | 流程异常，保留父模型并照常 finish |
+
+注意 `/workspace` 每轮都会被平台清空，`/workspace/records` 只在本地运行时可用。
+平台上的持久证据是：每轮 `finish` 的 `configuration.evidence`，以及状态里的
+`datasets/<slot>/round-log.json`（最近 30 轮的精简记录）和 `lineage.json`（上线过的模型）。
+状态整体有 64 个文件的上限，所以成员 5 写进状态的逐轮审计文件只保留最新一份。
 
 `runtime_status` 检查断网运行本身；`evidence_status` 检查公开 SwanLab 材料。
 平台刚结束时 `evidence_status=pending` 是正常状态。导出 SwanLab 后，再增加
@@ -149,3 +180,47 @@ SOURCE_VERSION
 ```
 
 缺少该字段时运行状态为 `pending`，不能声称真实平台轮次已经验收完成。
+
+## 本地全系统试跑
+
+```bash
+python scripts/run_local_harness_e2e.py \
+  --datasets A C \
+  --rounds 10 \
+  --output artifacts/local-simulated-ac10
+```
+
+本地运行器使用脚本化模型回复，但会真实执行成员 2–5 的流水线、官方
+checkpoint、成员 4 训练和成员 5 门控。记录来源为：
+
+```json
+{"kind": "local-simulated"}
+```
+
+这类记录用于验证控制面和稳健性，不允许导出到 SwanLab，也不能作为比赛成绩。
+
+## 合并多个证据目录
+
+```bash
+python -m member5.evidence_bundle \
+  --source B-live=artifacts/live-qwen-b10/B/work/records \
+  --source A-C-local=artifacts/local-simulated-ac10 \
+  --output artifacts/evidence-bundle \
+  --expected-commit <最终提交号>
+```
+
+最终平台材料检查时增加 `--require-platform`，此时 `legacy`、
+`local-live-qwen` 和 `local-simulated` 均不能作为平台证据。
+
+## SwanLab 链接回填
+
+上传完成后：
+
+```bash
+python -m member5.swanlab_reconcile \
+  --records artifacts/live-qwen-b10/B/work/records \
+  --manifest artifacts/live-qwen-b10/B/reaudit/swanlab-export.json
+```
+
+该步骤把 URL 写回对应 `record_id` 的本地 JSON，并重新计算
+`evidence_status`。

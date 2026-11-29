@@ -20,6 +20,15 @@ class _Response:
         }
 
 
+class _ConflictResponse:
+    status_code = 409
+    text = '{"detail":"a sampling session is already active"}'
+    headers = {"retry-after": "5"}
+
+    def json(self):
+        return {}
+
+
 class _Client:
     def __init__(self, **kwargs):
         self.kwargs = kwargs
@@ -34,6 +43,12 @@ class _Client:
     def post(self, url, **kwargs):
         self.request = (url, kwargs)
         return _Response()
+
+
+class _ConflictClient(_Client):
+    def post(self, url, **kwargs):
+        self.request = (url, kwargs)
+        return _ConflictResponse()
 
 
 def test_api_key_can_come_from_the_local_pytrio_profile(tmp_path, monkeypatch):
@@ -59,3 +74,17 @@ def test_gateway_returns_receipt_and_registers_round_call_id():
 def test_gateway_rejects_missing_key():
     with pytest.raises(DecisionError, match="API key"):
         PyTRIOQwenGateway(SimpleNamespace(call_ids=[]), "")
+
+
+def test_gateway_surfaces_http_conflict_body_and_retry_hint():
+    gateway = PyTRIOQwenGateway(
+        SimpleNamespace(call_ids=[]),
+        "secret",
+        client_factory=_ConflictClient,
+    )
+    with pytest.raises(DecisionError) as caught:
+        gateway.call([{"role": "user", "content": "decide"}], max_tokens=64)
+    message = str(caught.value)
+    assert "HTTP 409" in message
+    assert "sampling session is already active" in message
+    assert "retry-after=5" in message

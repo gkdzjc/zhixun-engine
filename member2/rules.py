@@ -44,7 +44,12 @@ def decision_from_diagnosis(diagnosis, *, rows: int | None = None, rationale_pre
     # member 4 refuses to resume with any seed other than the parent checkpoint's
     seed = notes.get("model_seed")
     seed = seed if type(seed) is int and 0 <= seed < 2 ** 32 else DEFAULT_SEED
-    if action in ("retrain_full", "finetune"):
+    hint = notes.get("rollback_hint") if isinstance(notes.get("rollback_hint"), dict) else None
+    if action == "rollback" and not (hint and isinstance(hint.get("target_artifact_id"), str)):
+        action = "no_update"   # a rollback without a measured target is never guessed
+    if action == "rollback":
+        params = {"target_artifact_id": hint["target_artifact_id"]}
+    elif action in ("retrain_full", "finetune"):
         params = {"epochs": epochs, "seed": seed}
     elif action == "retrain_recent":
         params = {"epochs": epochs, "seed": seed, "window_ratio": 0.5}

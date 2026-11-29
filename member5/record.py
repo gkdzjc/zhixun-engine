@@ -20,6 +20,17 @@ from .audit import acceptance_packet
 RECORD_SCHEMA = "round-record.v1"
 
 
+def resolve_provenance(value: dict | None = None) -> dict:
+    """Record where a round came from so simulations cannot become final evidence."""
+
+    result = dict(value or {})
+    environment = os.environ.get("ZHIXUN_RUN_PROVENANCE", "").strip()
+    if environment:
+        result.setdefault("kind", environment)
+    result.setdefault("kind", "contest")
+    return result
+
+
 def _as_dict(value):
     if value is None:
         return None
@@ -42,12 +53,17 @@ def _atomic_write(path: Path, data: dict):
     temporary.replace(path)
 
 
+_NO_COMMIT = {"unknown", "none", "null", "-"}
+
+
 def resolve_git_commit() -> str | None:
     """Resolve the code commit without requiring Git inside the contest image."""
 
     for name in ("ZHIXUN_GIT_COMMIT", "GIT_COMMIT", "SOURCE_VERSION"):
         value = os.environ.get(name)
-        if isinstance(value, str) and value.strip():
+        # The Dockerfile default is "unknown" when the image was built without
+        # --build-arg GIT_COMMIT; that is a missing commit, not a commit id.
+        if isinstance(value, str) and value.strip() and value.strip().lower() not in _NO_COMMIT:
             return value.strip()
     for candidate in (
         Path("/app/GIT_COMMIT"),
@@ -58,7 +74,7 @@ def resolve_git_commit() -> str | None:
             value = candidate.read_text(encoding="utf-8").strip()
         except OSError:
             continue
-        if value:
+        if value and value.lower() not in _NO_COMMIT:
             return value
     try:
         completed = subprocess.run(
@@ -158,7 +174,13 @@ def write_round_record(
     history_ids: list[str],
     model_call_ids: list[str],
     platform_ack: dict | None = None,
+    provenance: dict | None = None,
+    rollback: dict | None = None,
     output_root: str | Path | None = None,
+    record_id: str | None = None,
+    finalize: bool = True,
+    write_index: bool = True,
+    upload_swanlab: bool = True,
 ) -> dict:
     bundle_record = _as_dict(bundle) or {}
     eval_record = _as_dict(eval_bundle) or {}
@@ -169,7 +191,7 @@ def write_round_record(
 
     record = {
         "schema_version": RECORD_SCHEMA,
-        "record_id": f"round-record-{uuid.uuid4().hex}",
+        "record_id": record_id or f"round-record-{uuid.uuid4().hex}",
         "run_id": str(run_id),
         "dataset_key": str(dataset_key),
         "round_index": int(round_index),
@@ -231,6 +253,8 @@ def write_round_record(
         "history_ids": list(history_ids),
         "model_call_ids": list(model_call_ids),
         "platform_ack": _as_dict(platform_ack),
+        "provenance": resolve_provenance(provenance),
+        "rollback": _as_dict(rollback),
         "swanlab": {"mode": "offline", "status": "local_only"},
     }
     record["acceptance"] = acceptance_packet(record)
@@ -246,29 +270,35 @@ def write_round_record(
     )
     path = root / filename
     _atomic_write(path, record)
+    if not finalize:
+        # Provisional evidence written before ``rnd.finish``.  Index and
+        # SwanLab are only updated after the platform acknowledges the round.
+        return {"path": str(path), "mode": "offline", "status": "local_only"}
 
-    record["swanlab"] = _upload_swanlab(record)
-    record["acceptance"] = acceptance_packet(record)
+    if upload_swanlab:
+        record["swanlab"] = _upload_swanlab(record)
+        record["acceptance"] = acceptance_packet(record)
     _atomic_write(path, record)
-    with (root / "index.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(
-            json.dumps(
-                {
-                    "record_id": record["record_id"],
-                    "run_id": record["run_id"],
-                    "dataset_key": record["dataset_key"],
-                    "round_index": record["round_index"],
-                    "final_action": record["final_action"],
-                    "selected_plan": record["acceptance"]["adaptive"]["selected_plan"],
-                    "acceptance_status": record["acceptance"]["status"],
-                    "error_count": record["acceptance"]["error_count"],
-                    "warning_count": record["acceptance"]["warning_count"],
-                    "path": path.name,
-                    "swanlab_status": record["swanlab"]["status"],
-                },
-                ensure_ascii=False,
-                allow_nan=False,
+    if write_index:
+        with (root / "index.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "record_id": record["record_id"],
+                        "run_id": record["run_id"],
+                        "dataset_key": record["dataset_key"],
+                        "round_index": record["round_index"],
+                        "final_action": record["final_action"],
+                        "selected_plan": record["acceptance"]["adaptive"]["selected_plan"],
+                        "acceptance_status": record["acceptance"]["status"],
+                        "error_count": record["acceptance"]["error_count"],
+                        "warning_count": record["acceptance"]["warning_count"],
+                        "path": path.name,
+                        "swanlab_status": record["swanlab"]["status"],
+                    },
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
+                + "\n"
             )
-            + "\n"
-        )
     return {"path": str(path), **record["swanlab"]}

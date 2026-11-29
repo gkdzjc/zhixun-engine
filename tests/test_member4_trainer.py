@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from member4.trainer import CandidateTrainer
+from member4.trainer import CandidateTrainer, _assert_parent_architecture
 from member4.policy import candidate_plans
 from zhixun_harness.budget import BudgetState
 from zhixun_harness.codec import bind_stage, normalize_stage
@@ -37,7 +37,9 @@ def make_decision(*, action="finetune", seed=42, **params) -> Decision:
             "max_epochs": params.get("max_epochs", 5),
             "seed": seed,
         }
-    if action in {"no_update", "rollback"}:
+    if action == "rollback":
+        training_params = {"target_artifact_id": "old-model"}
+    elif action == "no_update":
         training_params = {}
     return Decision(
         decision_id=f"dec-test-{action}",
@@ -187,6 +189,10 @@ def test_real_candidate_continues_parent_checkpoint(key, folder):
     assert continued.meta["steps"] > before_steps
     assert continued.meta["epochs"] == model.meta["epochs"] + 1
     assert continued.meta["seed"] == model.meta["seed"]
+    assert continued.meta["hidden"] == model.meta["hidden"]
+    assert continued.meta["paths"] == model.meta["paths"]
+    assert continued.meta["classes"] == model.meta["classes"]
+    assert continued.meta["parameter_count"] == model.meta["parameter_count"]
 
 
 def test_recent_action_uses_only_tail_rows():
@@ -241,7 +247,7 @@ def test_adaptive_update_selects_best_epoch_across_task_portfolio(key, folder):
     assert parent_path.read_bytes() == before_parent_bytes
 
 
-def test_b_adaptive_search_can_select_structured_pruning():
+def test_b_adaptive_search_continues_parent_task():
     model, bundle, active, context, _ = load_case(*PACKAGES[1])
     candidate = make_trainer(context).train_candidate(
         bundle,
@@ -254,13 +260,97 @@ def test_b_adaptive_search_can_select_structured_pruning():
         active,
         budget(),
     )
-    assert candidate.config["selected_plan"]["transform"]["kind"] == "prune_hidden"
+    assert candidate is not None
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "checkpoint.npz"
         path.write_bytes(candidate.checkpoint_bytes)
         continued = import_baselines().model.Model.load(path)
-    assert continued.meta["hidden"] == 8
-    assert continued.meta["migration"]["parent_hidden"] == model.meta["hidden"]
+    assert continued.meta["task"] == model.meta["task"]
+    assert continued.meta["paths"] == model.meta["paths"]
+    assert continued.meta["classes"] == model.meta["classes"]
+    assert continued.meta["steps"] > model.meta["steps"]
+    assert continued.meta["epochs"] > model.meta["epochs"]
+    migration = continued.meta.get("migration")
+    if migration:
+        assert migration["kind"] == "hidden_unit_prune"
+        assert migration["parent_hidden"] == model.meta["hidden"]
+        assert continued.meta["hidden"] == migration["keep"]
+    else:
+        assert continued.meta["hidden"] == model.meta["hidden"]
+        assert continued.meta["parameter_count"] == model.meta["parameter_count"]
+    assert continued.meta["parameter_count"] == sum(
+        value.size for value in continued.params.values()
+    )
+
+
+def test_candidate_plans_only_allow_recorded_pruning():
+    for key in ("A", "B", "C"):
+        plans = candidate_plans(
+            key,
+            max_candidates=3,
+            max_epochs=5,
+            replay_available=True,
+        )
+        assert plans
+        for plan in plans:
+            transform = plan.get("transform") or {}
+            assert transform.get("kind") in (None, "prune_hidden")
+            assert "hidden" not in plan and "paths" not in plan and "classes" not in plan
+
+
+def test_architecture_change_is_rejected():
+    parent = {
+        "format": "contest.cpu-mlp.v1",
+        "device": "cpu",
+        "task": "regression",
+        "paths": ["a"],
+        "classes": [],
+        "hidden": 24,
+        "parameter_count": 100,
+    }
+    candidate = dict(parent, hidden=8, parameter_count=50)
+    with pytest.raises(TrainingError, match="architecture"):
+        _assert_parent_architecture(parent, candidate)
+
+
+def test_recorded_pruning_migration_is_allowed():
+    parent = {
+        "format": "contest.cpu-mlp.v1",
+        "device": "cpu",
+        "task": "regression",
+        "paths": ["a"],
+        "classes": [],
+        "hidden": 24,
+        "parameter_count": 100,
+    }
+    candidate = dict(
+        parent,
+        hidden=8,
+        parameter_count=50,
+        migration={"kind": "hidden_unit_prune", "parent_hidden": 24},
+    )
+    _assert_parent_architecture(parent, candidate)
+
+
+def test_task_identity_cannot_change_even_with_migration():
+    parent = {
+        "format": "contest.cpu-mlp.v1",
+        "device": "cpu",
+        "task": "regression",
+        "paths": ["a"],
+        "classes": [],
+        "hidden": 24,
+        "parameter_count": 100,
+    }
+    candidate = dict(
+        parent,
+        paths=["b"],
+        hidden=8,
+        parameter_count=50,
+        migration={"kind": "hidden_unit_prune", "parent_hidden": 24},
+    )
+    with pytest.raises(TrainingError, match="paths"):
+        _assert_parent_architecture(parent, candidate)
 
 
 def test_replay_buffer_persists_and_becomes_a_candidate(tmp_path):
@@ -302,7 +392,7 @@ def test_policy_hints_are_task_specific():
     trainer = CandidateTrainer()
     assert trainer.policy_hints("A")["metric_name"] == "macro_f1"
     assert trainer.policy_hints("B")["window_ratio"] == 0.3
-    assert trainer.policy_hints("C")["max_epochs"] == 2
+    assert trainer.policy_hints("C")["max_epochs"] == 8
 
 
 def test_strategy_history_can_promote_optional_replay_candidate():
@@ -313,12 +403,12 @@ def test_strategy_history_can_promote_optional_replay_candidate():
         replay_available=True,
         strategy_stats={
             "replay-recent": {"mean_improvement": 0.2, "wins": 2},
-            "pruned-recent": {"mean_improvement": -0.1, "wins": 0},
+            "full-short": {"mean_improvement": -0.1, "wins": 0},
         },
     )
     assert [plan["name"] for plan in plans] == [
         "recent-short",
-        "recent-selected",
+        "pruned-recent",
         "replay-recent",
     ]
 

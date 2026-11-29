@@ -37,6 +37,9 @@ class HarnessConfig:
     pipeline: str | dict = "fakes"
     evaluator: str = "fakes"
     predictor: str = "fakes"
+    # Platform trial runs only: exercise paths a short trial may never reach.
+    # {"force_rollback_round": 3, "bypass_rollback_gate": true}
+    trial: dict = field(default_factory=dict)
     schema_version: str = CONFIG_SCHEMA
 
     def __post_init__(self):
@@ -55,6 +58,13 @@ class HarnessConfig:
                 "diagnose", "decide", "train_candidate", "evaluate_and_commit"
             }:
                 raise ConfigError("pipeline must be fakes or a component mapping")
+        if not isinstance(self.trial, dict) or set(self.trial) - {"force_rollback_round", "bypass_rollback_gate"}:
+            raise ConfigError("trial may only set force_rollback_round and bypass_rollback_gate")
+        round_ = self.trial.get("force_rollback_round")
+        if round_ is not None and (type(round_) is not int or round_ < 2):
+            raise ConfigError("trial.force_rollback_round must be an integer >= 2")
+        if type(self.trial.get("bypass_rollback_gate", False)) is not bool:
+            raise ConfigError("trial.bypass_rollback_gate must be true or false")
 
 
 def load_config(path: str | Path | None) -> HarnessConfig:
@@ -69,7 +79,8 @@ def load_config(path: str | Path | None) -> HarnessConfig:
         raise ConfigError(f"config file is invalid: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError("config must be a JSON object")
-    allowed = {"schema_version", "pipeline", "gate", "budget", "retry", "artifact", "initial_checkpoint", "evaluator", "predictor"}
+    allowed = {"schema_version", "pipeline", "gate", "budget", "retry", "artifact", "initial_checkpoint", "evaluator",
+               "predictor", "trial"}
     unknown = set(data) - allowed
     if unknown:
         raise ConfigError("unknown config field(s): " + ", ".join(sorted(unknown)))
@@ -82,6 +93,7 @@ def load_config(path: str | Path | None) -> HarnessConfig:
         pipeline=data.get("pipeline", "fakes"),
         evaluator=data.get("evaluator", "official" if isinstance(data.get("pipeline"), dict) else "fakes"),
         predictor=data.get("predictor", "official" if isinstance(data.get("pipeline"), dict) else "fakes"),
+        trial=dict(data.get("trial") or {}),
         schema_version=data.get("schema_version", CONFIG_SCHEMA),
     )
 

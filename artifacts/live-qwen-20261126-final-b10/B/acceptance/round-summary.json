@@ -1,0 +1,1023 @@
+{
+  "fail_count": 0,
+  "metric_reports": [
+    {
+      "baseline": {
+        "batch_size": 256,
+        "batches": [
+          {
+            "batch_index": 0,
+            "mae": 604.6845546158003,
+            "rmse": 817.5011833023128,
+            "samples": 256,
+            "start": 0,
+            "stop": 256
+          },
+          {
+            "batch_index": 1,
+            "mae": 1055.436918547042,
+            "rmse": 1064.972765476307,
+            "samples": 256,
+            "start": 256,
+            "stop": 512
+          },
+          {
+            "batch_index": 2,
+            "mae": 817.6155376718236,
+            "rmse": 823.2980006148648,
+            "samples": 256,
+            "start": 512,
+            "stop": 768
+          },
+          {
+            "batch_index": 3,
+            "mae": 516.373317804863,
+            "rmse": 530.4301867092734,
+            "samples": 256,
+            "start": 768,
+            "stop": 1024
+          },
+          {
+            "batch_index": 4,
+            "mae": 231.93000746817657,
+            "rmse": 270.381645769987,
+            "samples": 256,
+            "start": 1024,
+            "stop": 1280
+          },
+          {
+            "batch_index": 5,
+            "mae": 294.9340883686266,
+            "rmse": 353.2127300968532,
+            "samples": 256,
+            "start": 1280,
+            "stop": 1536
+          },
+          {
+            "batch_index": 6,
+            "mae": 308.2884974203386,
+            "rmse": 386.7025951788884,
+            "samples": 143,
+            "start": 1536,
+            "stop": 1679
+          }
+        ],
+        "checkpoint_sha256": "sha256:c7d819fcee9d25459c583b5ffdb35593d4a47b524ed152d0226bf81a283314b4",
+        "metrics": {
+          "mae": 563.1058414514887,
+          "max_absolute_error": 1514.0,
+          "rmse": 681.1598326043113,
+          "worst_batch_rmse": 1064.972765476307
+        },
+        "samples": 1679,
+        "schema_version": "member5-detailed-metrics.v1",
+        "stage_id": "round-0001-validation",
+        "task_id": "B",
+        "task_type": "regression",
+        "worst_batch": {
+          "batch_index": 1,
+          "mae": 1055.436918547042,
+          "rmse": 1064.972765476307,
+          "samples": 256,
+          "start": 256,
+          "stop": 512
+        }
+      },
+      "candidate": {
+        "batch_size": 256,
+        "batches": [
+          {
+            "batch_index": 0,
+            "mae": 630.0411495989097,
+            "rmse": 701.1481068358162,
+            "samples": 256,
+            "start": 0,
+            "stop": 256
+          },
+          {
+            "batch_index": 1,
+            "mae": 626.7643902610978,
+            "rmse": 633.6806228468363,
+            "samples": 256,
+            "start": 256,
+            "stop": 512
+          },
+          {
+            "batch_index": 2,
+            "mae": 381.7995778516242,
+            "rmse": 394.5031328123306,
+            "samples": 256,
+            "start": 512,
+            "stop": 768
+          },
+          {
+            "batch_index": 3,
+            "mae": 118.6544343759599,
+            "rmse": 154.88171214062692,
+            "samples": 256,
+            "start": 768,
+            "stop": 1024
+          },
+          {
+            "batch_index": 4,
+            "mae": 144.64902486417026,
+            "rmse": 178.78274614765553,
+            "samples": 256,
+            "start": 1024,
+            "stop": 1280
+          },
+          {
+            "batch_index": 5,
+            "mae": 399.5558204916375,
+            "rmse": 426.651677556033,
+            "samples": 256,
+            "start": 1280,
+            "stop": 1536
+          },
+          {
+            "batch_index": 6,
+            "mae": 419.84504809071717,
+            "rmse": 467.0569345569081,
+            "samples": 143,
+            "start": 1536,
+            "stop": 1679
+          }
+        ],
+        "checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+        "metrics": {
+          "mae": 386.6663059097574,
+          "max_absolute_error": 1502.197030368095,
+          "rmse": 463.43933574495327,
+          "worst_batch_rmse": 701.1481068358162
+        },
+        "samples": 1679,
+        "schema_version": "member5-detailed-metrics.v1",
+        "stage_id": "round-0001-validation",
+        "task_id": "B",
+        "task_type": "regression",
+        "worst_batch": {
+          "batch_index": 0,
+          "mae": 630.0411495989097,
+          "rmse": 701.1481068358162,
+          "samples": 256,
+          "start": 0,
+          "stop": 256
+        }
+      },
+      "dataset_key": "B",
+      "gate": "promote",
+      "metric_name": "rmse",
+      "schema_version": "member5-detailed-metrics-report.v1",
+      "stage_id": "round-0001",
+      "task_id": "B",
+      "validation_stage_id": "round-0001-validation"
+    }
+  ],
+  "pass_count": 0,
+  "pending_count": 10,
+  "record_count": 10,
+  "rows": [
+    {
+      "acceptance_status": "pending",
+      "action": "adaptive_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 3,
+      "baseline_metric": 681.1598326043113,
+      "baseline_metrics": {
+        "mae": 563.1058414514887,
+        "max_absolute_error": 1514.0,
+        "rmse": 681.1598326043113,
+        "worst_batch_rmse": 1064.972765476307
+      },
+      "candidate_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "candidate_metric": 463.43933574495327,
+      "candidate_metrics": {
+        "mae": 386.6663059097574,
+        "max_absolute_error": 1502.197030368095,
+        "rmse": 463.43933574495327,
+        "worst_batch_rmse": 701.1481068358162
+      },
+      "cpu_seconds": 6.759075999999999,
+      "dataset_key": "B",
+      "delta": 217.72049685935804,
+      "detailed_metrics_available": true,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "promote",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": "promote",
+      "gate_reasons": [
+        "rmse: baseline=681.159833, candidate=463.439336, improvement=+217.720497, min_delta=0.001000",
+        "auxiliary metric accepted: mae before=563.105841, after=386.666306, regression=-176.439536",
+        "candidate passed the primary and auxiliary metric gates",
+        "[robustness] status=robust; full_delta=+217.720497; fold_deltas=+202.228479,+232.902151; reason=all validation folds improved"
+      ],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 0,
+      "history_ids": [],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": {
+        "keep": 8,
+        "kind": "hidden_unit_prune",
+        "parent_hidden": 24,
+        "ranking": "combined",
+        "selected": [
+          1,
+          2,
+          4,
+          10,
+          11,
+          13,
+          18,
+          21
+        ]
+      },
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-20af1eab-435c-4741-9532-129e83aa66e1"
+      ],
+      "parent_checkpoint_sha256": "sha256:c7d819fcee9d25459c583b5ffdb35593d4a47b524ed152d0226bf81a283314b4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+      "replay_rows_used": 0,
+      "resource_used": {
+        "candidates": 1,
+        "cpu_seconds": 6.759075999999999,
+        "label_quota": 0,
+        "stages": 1,
+        "tokens": 1342
+      },
+      "robustness_status": "robust",
+      "round_index": 1,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": 3,
+      "selected_plan": "pruned-recent",
+      "stage_id": "round-0001",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 1342,
+      "training_rows": 3516,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 10.283919,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 1,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-9b6fde83-2dbc-473c-b76e-d2757ea35e7d"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-41008de621a64aaf8a41356f73695fb2",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 10.283919,
+        "label_quota": 0,
+        "stages": 2,
+        "tokens": 3214
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 2,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0002",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 3214,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 14.37638,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 2,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-0f0cb5b1-0c66-4888-8618-826bb2841520"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-f302c83fdd994f91ae039300387bdbbb",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 14.37638,
+        "label_quota": 0,
+        "stages": 3,
+        "tokens": 5403
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 3,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0003",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 5403,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 18.545736999999995,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 3,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2",
+        "round-record-f302c83fdd994f91ae039300387bdbbb"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-06052b68-770e-4db6-811b-9e66627893ea"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-71cecdc68b7542b291153007fc2665d3",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 18.545736999999995,
+        "label_quota": 0,
+        "stages": 4,
+        "tokens": 7900
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 4,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0004",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 7900,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 22.606426999999996,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 4,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2",
+        "round-record-f302c83fdd994f91ae039300387bdbbb",
+        "round-record-71cecdc68b7542b291153007fc2665d3"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-aa561798-0424-4117-8f43-14fc2b4a4f9a"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-db664c3b57c84148821e6c6a0862fdd5",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 22.606426999999996,
+        "label_quota": 0,
+        "stages": 5,
+        "tokens": 10659
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 5,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0005",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 10659,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 26.680837999999994,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 5,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2",
+        "round-record-f302c83fdd994f91ae039300387bdbbb",
+        "round-record-71cecdc68b7542b291153007fc2665d3",
+        "round-record-db664c3b57c84148821e6c6a0862fdd5"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-0ab3c64d-43bf-4fff-9c20-3244f68a838e"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-5cae5ceb5d90458c977f7e0f04727733",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 26.680837999999994,
+        "label_quota": 0,
+        "stages": 6,
+        "tokens": 13193
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 6,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0006",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 13193,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 30.760616,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 6,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2",
+        "round-record-f302c83fdd994f91ae039300387bdbbb",
+        "round-record-71cecdc68b7542b291153007fc2665d3",
+        "round-record-db664c3b57c84148821e6c6a0862fdd5",
+        "round-record-5cae5ceb5d90458c977f7e0f04727733"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-c3cdd65e-05bd-4e62-b4f7-2db52ab37217"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-1445a5c5a7e141e8838f623d53e3c85f",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 30.760616,
+        "label_quota": 0,
+        "stages": 7,
+        "tokens": 15632
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 7,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0007",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 15632,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 34.906594,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 7,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2",
+        "round-record-f302c83fdd994f91ae039300387bdbbb",
+        "round-record-71cecdc68b7542b291153007fc2665d3",
+        "round-record-db664c3b57c84148821e6c6a0862fdd5",
+        "round-record-5cae5ceb5d90458c977f7e0f04727733",
+        "round-record-1445a5c5a7e141e8838f623d53e3c85f"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-babc2d3c-1607-44c7-aa3c-3006d1baf4ac"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-ae46b5da285746138d3acd5faefc9570",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 34.906594,
+        "label_quota": 0,
+        "stages": 8,
+        "tokens": 18078
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 8,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0008",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 18078,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 39.064572,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 8,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2",
+        "round-record-f302c83fdd994f91ae039300387bdbbb",
+        "round-record-71cecdc68b7542b291153007fc2665d3",
+        "round-record-db664c3b57c84148821e6c6a0862fdd5",
+        "round-record-5cae5ceb5d90458c977f7e0f04727733",
+        "round-record-1445a5c5a7e141e8838f623d53e3c85f",
+        "round-record-ae46b5da285746138d3acd5faefc9570"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-40f668ef-f05d-45db-b9d2-8424540bb93c"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-f8d8fbfa685943dd9725f0da9ab78658",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 39.064572,
+        "label_quota": 0,
+        "stages": 9,
+        "tokens": 20529
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 9,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0009",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 20529,
+      "training_rows": null,
+      "warning_count": 0
+    },
+    {
+      "acceptance_status": "pending",
+      "action": "no_update",
+      "adaptive_failed_trials": 0,
+      "adaptive_trial_count": 0,
+      "baseline_metric": 463.43933574495327,
+      "baseline_metrics": {
+        "mae": 386.6663059097574,
+        "member2_rmse": 463.43933574495327,
+        "rmse": 463.43933574495327
+      },
+      "candidate_checkpoint_sha256": null,
+      "candidate_metric": null,
+      "candidate_metrics": {},
+      "cpu_seconds": 43.214074,
+      "dataset_key": "B",
+      "delta": null,
+      "detailed_metrics_available": false,
+      "error_count": 0,
+      "evidence_status": "pending",
+      "final_action": "no_update",
+      "findings": [
+        {
+          "code": "SWANLAB_OFFLINE",
+          "message": "offline run is valid; public SwanLab evidence has not been exported",
+          "scope": "evidence",
+          "severity": "pending"
+        }
+      ],
+      "gate": null,
+      "gate_reasons": [],
+      "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+      "history_count": 9,
+      "history_ids": [
+        "round-record-23ebecbca3914692b3affcd0e77e5b7e",
+        "round-record-41008de621a64aaf8a41356f73695fb2",
+        "round-record-f302c83fdd994f91ae039300387bdbbb",
+        "round-record-71cecdc68b7542b291153007fc2665d3",
+        "round-record-db664c3b57c84148821e6c6a0862fdd5",
+        "round-record-5cae5ceb5d90458c977f7e0f04727733",
+        "round-record-1445a5c5a7e141e8838f623d53e3c85f",
+        "round-record-ae46b5da285746138d3acd5faefc9570",
+        "round-record-f8d8fbfa685943dd9725f0da9ab78658"
+      ],
+      "label_quota": 0,
+      "metric_direction": "minimize",
+      "metric_name": "rmse",
+      "migration": null,
+      "model_call_count": 1,
+      "model_call_ids": [
+        "pytrio-qwen-015b34c3-4017-4222-9615-b5b33b78eb16"
+      ],
+      "parent_checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+      "pending_count": 1,
+      "platform_ack": {
+        "accepted": true,
+        "ack_id": null,
+        "received": true,
+        "source": "rnd.finish"
+      },
+      "record_id": "round-record-c2e8c2ff095a48218bb5bd43e9d66a55",
+      "replay_rows_used": null,
+      "resource_used": {
+        "candidates": 0,
+        "cpu_seconds": 43.214074,
+        "label_quota": 0,
+        "stages": 10,
+        "tokens": 22984
+      },
+      "robustness_status": "not_recorded",
+      "round_index": 10,
+      "run_id": "live-B-live-qwen-20261126-final-b10",
+      "runtime_status": "pass",
+      "schema_version": "member5-round-summary.v1",
+      "selected_artifact_id": "model-2",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "stage_id": "round-0010",
+      "swanlab_status": "local_only",
+      "swanlab_url": null,
+      "task_id": "B",
+      "task_type": "regression",
+      "tokens": 22984,
+      "training_rows": null,
+      "warning_count": 0
+    }
+  ],
+  "schema_version": "member5-round-summary.v1",
+  "warning_count": 0
+}

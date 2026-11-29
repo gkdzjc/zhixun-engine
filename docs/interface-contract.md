@@ -75,9 +75,20 @@ class ModelGateway(Protocol):
 `action` 只能是 `no_update`、`adaptive_update`、`retrain_full`、
 `retrain_recent`、`finetune`、`rollback`。`adaptive_update` 使用
 `max_candidates`、`max_epochs` 和 `seed`，由成员4在当前任务的少量候选计划中
-逐 epoch 选优。候选可以包含数据窗口、结构化剪枝和历史回放等通用变换；改变
-MLP宽度时必须显式迁移父权重并在候选配置与审计中记录迁移信息。其余参数由
-`contracts.Decision` 严格校验。
+逐 epoch 选优。候选可以包含数据窗口和历史回放等通用变换；候选必须保持父检查
+点的任务、特征路径和类别顺序；隐藏层宽度只能通过从父模型迁移保留权重的结构化
+剪枝改变，并在 checkpoint meta 里记录 `migration`。组委会确认：不允许用全套数据
+从头训练另一套模型替代 baseline，续训中的权重随机初始化和结构化剪枝是允许的。
+其余参数由 `contracts.Decision` 严格校验。
+
+`rollback` 的 `params` 必须包含 `target_artifact_id` 或
+`target_checkpoint_sha256` 其中之一。目标必须出现在本轮 `rnd.artifacts`，
+Runner 使用 `rnd.restore_artifact()` 下载并校验全部文件，再将该历史 artifact
+提交为 `finish(selected_artifact_id=...)`。门控拒绝候选时产生的 rollback 仍表示
+“不上线候选并保留父模型”，与主动恢复历史 artifact 是两种不同路径。
+
+预算中 `max_candidates_per_stage` 限制最终提交候选数；
+`max_training_trials_per_stage` 单独限制一次自适应搜索内部实际执行的训练试验数。
 
 `gate` 只能是 `promote`、`keep`、`rollback`。
 

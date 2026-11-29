@@ -1,0 +1,190 @@
+{
+  "acceptance": {
+    "adaptive": {
+      "failed_trials": 0,
+      "robustness_status": "not_recorded",
+      "selected_best_epoch": null,
+      "selected_plan": null,
+      "trial_count": 0
+    },
+    "error_count": 0,
+    "evidence_status": "pending",
+    "findings": [
+      {
+        "code": "SWANLAB_OFFLINE",
+        "message": "offline run is valid; public SwanLab evidence has not been exported",
+        "scope": "evidence",
+        "severity": "pending"
+      }
+    ],
+    "pending_count": 1,
+    "runtime_status": "pass",
+    "status": "pending",
+    "warning_count": 0
+  },
+  "active_before": {
+    "activated_at": "2026-11-26T07:05:08+00:00",
+    "checkpoint_sha256": "sha256:5ce1a21af33a197a375112dc763ad95a3340c5c45f1a76eba070db78f3d94bc4",
+    "checkpoint_uri": "previous/checkpoint.npz",
+    "previous": null,
+    "reason": "initial",
+    "schema_version": "active-model.v1",
+    "stage_id": "model-2",
+    "task_id": "B"
+  },
+  "attempt_id": "a1",
+  "candidate": null,
+  "code": {
+    "canonical_sha256": "sha256:5d86a4a48adcdd50bff6676267782c591f4a47b68fc873634b0bf1883e0b3310",
+    "git_commit": "348cd40b59477c17599c1c8d5069ec4d5c7fdc7d",
+    "source_sha256": "sha256:cbb7a5a230b298f8784bfbe8753a0c6051561daa8c7c7331986b5a866b1b5644"
+  },
+  "data": {
+    "training": {
+      "canonical_sha256": "sha256:5d86a4a48adcdd50bff6676267782c591f4a47b68fc873634b0bf1883e0b3310",
+      "classes": [],
+      "created_at": "2026-11-26T07:05:08+00:00",
+      "eval_features": null,
+      "eval_group_ids": [],
+      "eval_ids": [],
+      "eval_targets": null,
+      "feature_count": 34,
+      "feature_schema_id": "workspace.B.features.v1",
+      "feature_uri": "features.jsonl",
+      "label_status": "available",
+      "label_uri": "labels.jsonl",
+      "previous_stage_id": null,
+      "sample_count": 7032,
+      "schema_version": "stage-bundle.v1",
+      "source_sha256": "sha256:cbb7a5a230b298f8784bfbe8753a0c6051561daa8c7c7331986b5a866b1b5644",
+      "stage_id": "round-0002",
+      "task_id": "B",
+      "task_type": "regression"
+    },
+    "validation": {
+      "canonical_sha256": "sha256:d6bd0b24f7c2bbfa5a2340f251e52c48377ab2ed6b622d6f1539d124af1ea666",
+      "classes": [],
+      "created_at": "2026-11-26T07:05:08+00:00",
+      "eval_features": null,
+      "eval_group_ids": [],
+      "eval_ids": [],
+      "eval_targets": null,
+      "feature_count": 34,
+      "feature_schema_id": "workspace.B.features.v1",
+      "feature_uri": "features.jsonl",
+      "label_status": "available",
+      "label_uri": "labels.jsonl",
+      "previous_stage_id": null,
+      "sample_count": 1679,
+      "schema_version": "stage-bundle.v1",
+      "source_sha256": "sha256:bd3ddeca7360422197c8ab709caf6e4584fef93bfe34791b31a26b0b923a3f29",
+      "stage_id": "round-0002-validation",
+      "task_id": "B",
+      "task_type": "regression"
+    }
+  },
+  "dataset_key": "B",
+  "decision": {
+    "action": "no_update",
+    "attempt_id": "a1",
+    "based_on": "diag-2428237e-f910-4256-96b7-20ebc900762c",
+    "created_at": "2026-11-26T07:05:14+00:00",
+    "decision_id": "dec-6c4b6381-aa87-48b1-a4ad-30da3d00b8ef",
+    "estimated_cost": {
+      "cpu_seconds": 0.0,
+      "label_quota": 0,
+      "tokens": 1872
+    },
+    "params": {},
+    "rationale": "[member3-decision-v2; call_id=pytrio-qwen-9b6fde83-2dbc-473c-b76e-d2757ea35e7d; model] 诊断显示当前RMSE与激活时参考值完全一致（463.4393），perf_drop为0，severity为none，表明模型性能未发生退化。虽然PSI分数较高（均值2.05），但根据指导原则，不应仅依据漂移分数触发训练，且训练集参考成绩可能偏乐观。历史第1轮adaptive_update已显著降低RMSE（从681降至463），当前模型状态良好。在label_quota为0且无性能退化的情况下，进行轻量更新（如finetune或adaptive_update）的边际收益极低，且存在过拟合风险。因此，选择no_update以节省预算并维持当前稳定状态。",
+    "schema_version": "decision.v1",
+    "stage_id": "round-0002",
+    "task_id": "B"
+  },
+  "diagnosis": {
+    "attempt_id": "a1",
+    "baseline_metrics": {
+      "rmse": 463.43933574495327
+    },
+    "budget_remaining": {
+      "cpu_seconds": 3593.240924,
+      "label_quota": 0.0,
+      "tokens": 118658.0
+    },
+    "created_at": "2026-11-26T07:05:08+00:00",
+    "current_metrics": {
+      "mae": 386.6663059097574,
+      "member2_rmse": 463.43933574495327,
+      "rmse": 463.43933574495327
+    },
+    "diagnosis_id": "diag-2428237e-f910-4256-96b7-20ebc900762c",
+    "drift_detected": false,
+    "drift_score": 0.0,
+    "drift_type": "covariate",
+    "evidence_ids": [
+      "round-record-23ebecbca3914692b3affcd0e77e5b7e"
+    ],
+    "notes": "{\"v\":\"member2-drift-v2\",\"metric\":\"rmse\",\"current\":463.4393,\"current_src\":\"member2_validation\",\"reference\":463.4393,\"reference_src\":\"at_activation\",\"perf_drop\":0.0,\"new_rows_score\":null,\"new_rows_drop\":null,\"severity\":\"none\",\"split\":\"train_vs_validation\",\"rows\":{\"total\":7032,\"new\":1679},\"signals\":{\"psi_mean\":2.0472,\"psi_max\":5.5237,\"psi_frac_gt_0.25\":0.9412,\"ks_frac_sig\":1.0,\"clip_rate\":0.0007,\"clip_increase\":0.0,\"pred_psi\":2.7924,\"label_shift\":1.6806},\"top_features\":[{\"name\":\"features.vertical.band1_energy_0_2k\",\"psi\":5.524,\"shift_sd\":-0.11},{\"name\":\"features.vertical.rms\",\"psi\":5.031,\"shift_sd\":-0.27},{\"name\":\"features.vertical.spectral_rms\",\"psi\":5.012,\"shift_sd\":-0.27},{\"name\":\"features.vertical.mean_abs\",\"psi\":5.001,\"shift_sd\":-0.26},{\"name\":\"features.horizontal.spectral_centroid\",\"psi\":4.593,\"shift_sd\":-1.05}],\"rule\":\"成绩未降，CPU 预算充足，轻量续训（由验证门控把关）\",\"epochs_hint\":5,\"model_seed\":42,\"new_fraction\":null,\"update_hint\":{\"action\":\"adaptive_update\",\"max_candidates\":1,\"max_epochs\":1,\"why\":\"no drop: light search, gate decides\"},\"trend\":[{\"round\":1,\"severity\":\"severe\",\"perf_drop\":1.919,\"psi_mean\":2.0472,\"clip_rate\":0.0007,\"recommendation\":\"retrain_full\"},{\"round\":2,\"severity\":\"none\",\"perf_drop\":0.0,\"psi_mean\":2.0472,\"clip_rate\":0.0007,\"recommendation\":\"finetune\"}],\"budget_warnings\":[\"label_quota\"],\"model\":\"loaded\",\"cpu_s\":0.719}",
+    "recommendation": "finetune",
+    "schema_version": "diagnosis.v1",
+    "stage_id": "round-0002",
+    "task_id": "B"
+  },
+  "evaluation": null,
+  "final_action": "no_update",
+  "history_ids": [
+    "round-record-23ebecbca3914692b3affcd0e77e5b7e"
+  ],
+  "metrics": {
+    "baseline": {
+      "mae": 386.6663059097574,
+      "member2_rmse": 463.43933574495327,
+      "rmse": 463.43933574495327
+    },
+    "candidate": {},
+    "delta": null,
+    "metric_name": "rmse"
+  },
+  "model_call_ids": [
+    "pytrio-qwen-9b6fde83-2dbc-473c-b76e-d2757ea35e7d"
+  ],
+  "platform_ack": {
+    "accepted": true,
+    "ack_id": null,
+    "received": true,
+    "source": "rnd.finish"
+  },
+  "record_id": "round-record-41008de621a64aaf8a41356f73695fb2",
+  "resources": {
+    "evaluation_cost": {},
+    "limits": {
+      "cpu_seconds": 3600,
+      "label_quota": 0,
+      "max_candidates_per_stage": 2,
+      "max_stages": 60,
+      "tokens": 120000
+    },
+    "remaining": {
+      "cpu_seconds": 3589.716081,
+      "label_quota": 0,
+      "tokens": 116786
+    },
+    "used": {
+      "candidates": 0,
+      "cpu_seconds": 10.283919,
+      "label_quota": 0,
+      "stages": 2,
+      "tokens": 3214
+    }
+  },
+  "round_index": 2,
+  "run_id": "live-B-live-qwen-20261126-final-b10",
+  "schema_version": "round-record.v1",
+  "selected_artifact_id": "model-2",
+  "stage_id": "round-0002",
+  "swanlab": {
+    "mode": "offline",
+    "status": "local_only"
+  },
+  "task_id": "B"
+}

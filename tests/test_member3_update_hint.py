@@ -43,3 +43,41 @@ def test_legacy_diagnosis_does_not_invent_hint_or_seed(tmp_path, diagnosis):
     assert evidence['model_seed'] is None
     assert decision.action == 'no_update'
     assert decider.last_record['status'] == 'model'
+
+
+@pytest.mark.parametrize('hint', [
+    'adaptive_update',
+    {'action': 'adaptive_update', 'max_candidates': 0, 'max_epochs': 1},
+    {'action': 'adaptive_update', 'max_candidates': 1, 'max_epochs': 21},
+    {'action': 'no_update', 'max_epochs': 1},
+    {'action': 'unknown'},
+])
+def test_invalid_update_hint_is_removed_from_model_evidence(tmp_path, diagnosis, hint):
+    notes = json.loads(diagnosis.notes)
+    notes.update(update_hint=hint, model_seed='not-an-int')
+    diagnosis = replace(diagnosis, notes=json.dumps(notes))
+    gateway = Gateway(json.dumps({'action': 'no_update', 'params': {}, 'rationale': 'Keep parent.'}))
+    decider, budget = setup_decider(tmp_path, gateway)
+    decision = decider.decide(diagnosis, [], budget)
+    evidence = json.loads(gateway.calls[0][0][1]['content'])
+    assert decision.action == 'no_update'
+    assert evidence['update_hint'] is None
+    assert evidence['model_seed'] is None
+    assert 'update_hint' not in evidence['diagnosis']
+    assert 'model_seed' not in evidence['diagnosis']
+
+
+def test_training_with_wrong_parent_seed_falls_back(tmp_path, diagnosis):
+    notes = json.loads(diagnosis.notes)
+    notes['model_seed'] = 42
+    diagnosis = replace(diagnosis, notes=json.dumps(notes))
+    reply = json.dumps({
+        'action': 'finetune',
+        'params': {'epochs': 1, 'seed': 7},
+        'rationale': 'wrong seed must not train',
+    })
+    decider, budget = setup_decider(tmp_path, Gateway(reply))
+    decision = decider.decide(diagnosis, [], budget)
+    assert decision.action == 'retrain_full'
+    assert decision.params['seed'] == 42
+    assert decider.last_record['status'] == 'fallback'

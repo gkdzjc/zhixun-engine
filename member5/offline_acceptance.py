@@ -56,7 +56,10 @@ def evaluate_offline_acceptance(
         if strict_evidence and row["evidence_status"] in {"pending", "warning"}:
             failures.append(f"{identity}: final evidence is {row['evidence_status']}")
 
-    actions = {str(row.get("action")) for row in rows}
+    # A required action may be a decision action (adaptive_update, rollback, ...) or a
+    # final outcome (promote, keep, reject, rollback, no_update): both are observations.
+    actions = {str(row.get("action")) for row in rows} | {str(row.get("final_action")) for row in rows}
+    actions.discard("None")
     for action in required_actions:
         if action not in actions:
             failures.append(f"required action was not observed: {action}")

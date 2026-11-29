@@ -20,12 +20,17 @@
     },
     "detailed_metrics": {
       "enabled": true
+    },
+    "group_audit": {
+      "enabled": true,
+      "max_groups": 256,
+      "max_fold_regression": 0.02
     }
   },
   "budget": {
     "cpu_seconds": 3600,
     "tokens": 120000,
-    "label_quota": 0,
+    "label_quota": null,
     "max_stages": 60,
     "max_candidates_per_stage": 2
   }

@@ -103,8 +103,42 @@ def test_compare_metrics_does_not_promote_tie():
         direction="maximize",
         min_delta=0.0,
     )
-    assert decision == "rollback"
+    # a tie is not worse: the parent stays as "keep", not a rejection
+    assert decision == "keep"
     assert delta == pytest.approx(0.0)
+
+
+def test_compare_metrics_rejects_a_worse_candidate():
+    decision, delta, _ = compare_metrics(
+        {"macro_f1": 0.70}, {"macro_f1": 0.69}, metric_name="macro_f1", direction="maximize")
+    assert decision == "rollback" and delta < 0
+
+
+def test_error_metric_tolerance_is_relative():
+    # RUL scale: RMSE improves by 2 cycles, MAE worsens by 0.3 cycles (1.5% relative)
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "mae": 20.0}, {"rmse": 38.0, "mae": 20.3},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "promote", reasons
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "mae": 20.0}, {"rmse": 38.0, "mae": 21.0},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "rollback" and "relative" in reasons[-1]
+
+
+def test_nasa_score_is_gated_as_an_auxiliary_metric():
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "nasa_score": 1.0e9},
+        {"rmse": 38.0, "nasa_score": 1.1e9},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "rollback"
+    assert any("nasa_score" in item and "regressed" in item for item in reasons)
+
+    decision, _, reasons = compare_metrics(
+        {"rmse": 40.0, "nasa_score": 1.0e9},
+        {"rmse": 38.0, "nasa_score": 9.0e8},
+        metric_name="rmse", direction="minimize", min_delta=0.001, max_regression=0.02)
+    assert decision == "promote", reasons
 
 
 def test_evaluation_gate_promotes_with_same_validation_bundle(tmp_path):
@@ -241,7 +275,7 @@ def test_detailed_metrics_are_written_without_changing_gate(tmp_path, monkeypatc
 
     detailed = DetailedEvaluator()
 
-    def detail_evaluator(path, received_bundle):
+    def detail_evaluator(path, received_bundle, **kwargs):
         is_candidate = Path(path).read_bytes() == candidate_payload
         score = 0.75 if is_candidate else 0.72
         return (
