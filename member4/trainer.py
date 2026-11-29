@@ -14,7 +14,7 @@ import numpy as np
 
 from member4 import conditioning
 from member4.head_calibration import output_adjustment
-from member4.hidden_calibration import hidden_adjustment, lifecycle_adjustment
+from member4.hidden_calibration import hidden_adjustment, lifecycle_adjustment, restrict_lifecycle_step
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
 from member4.strategy import (
@@ -963,6 +963,16 @@ class CandidateTrainer:
 
         parent_model = import_baselines().model.Model.load(self.context.checkpoint_path)
         parent_metrics = _validation_metrics(parent_model, validation)
+        if (str(bundle.task_id) == "C" and max_candidates == max_epochs == 1
+                and (getattr(self.context, "round_index", None) or 0) > 1
+                and plans[0]["name"] == "light-recent"
+                and _long_horizon_units(bundle.targets, bundle.group_ids) >= 2
+                and min(np.count_nonzero(mask) for mask in (
+                    bundle.targets <= 200, (bundle.targets > 200) & (bundle.targets <= 300),
+                    bundle.targets > 300)) >= 32):
+            plans = [{"name": "lifecycle-consensus", "action": "retrain_full", "max_epochs": 1,
+                      "learning_rate": .00005, "weighting": "c_lifecycle",
+                      "anchor_lambda": .001, "worst_penalty": .5}]
         parent_full_metrics = (
             _validation_metrics(parent_model, full_validation)
             if str(validation.task_id) == "C"
@@ -1173,6 +1183,10 @@ class CandidateTrainer:
                         anchor_lambda=anchor_lambda if use_anchor else 0.0,
                     )
                     total_row_epochs += len(epoch_x)
+                    if plan["name"] == "lifecycle-consensus":
+                        trial["retained_parameters"] = restrict_lifecycle_step(
+                            parent_model, model, epoch_x, epoch_y
+                        )
                     if plan.get("swa") and not curriculum:
                         snapshots.append(
                             {name: value.copy() for name, value in model.params.items()}
