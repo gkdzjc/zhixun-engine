@@ -14,6 +14,7 @@ import numpy as np
 
 from member4 import conditioning
 from member4.head_calibration import output_adjustment
+from member4.hidden_calibration import hidden_adjustment
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
 from member4.strategy import (
@@ -253,6 +254,48 @@ def _better(value: float, current: float | None, direction: str) -> bool:
     if current is None:
         return True
     return value > current if direction == "maximize" else value < current
+
+
+def _repair_c_hidden(model, train_x, train_y, validation, full_validation,
+                     before, parent_metrics, max_regression, context):
+    """Validate a small hidden-layer step against the actual selected checkpoint."""
+    targets = np.asarray(full_validation.targets)
+    bands = ((targets > 200) & (targets <= 300), targets > 300)
+    if min(mask.sum() for mask in bands) < 32:
+        return None, None, {"status": "insufficient_validation_support"}
+    delta = hidden_adjustment(model, train_x, train_y)
+    if delta is None:
+        return None, None, {"status": "insufficient_training_support"}
+
+    def long_rmse(pred):
+        errors = (pred - targets)**2
+        return [float(np.sqrt(errors[mask].mean())) for mask in bands]
+
+    previous_long = long_rmse(conditioning.predict(model, full_validation.features))
+    audit = {"status": "kept_checkpoint", "before": before,
+             "long_rmse_before": previous_long, "steps": []}
+    for fraction in (.5, .25, .125, .0625):
+        if _wall_expired(context):
+            break
+        refined = deepcopy(model)
+        refined.params["w1"] += fraction * delta[:-1]
+        refined.params["b1"] += fraction * delta[-1]
+        refined.validate()
+        full_pred = conditioning.predict(refined, full_validation.features)
+        current_long = long_rmse(full_pred)
+        full = _metric_scores("regression", targets, full_pred, ())
+        pred = conditioning.predict(refined, validation.features)
+        metrics = _metric_scores("regression", validation.targets, pred, ())
+        worst = _worst_batch_rmse(validation.targets, pred)
+        metrics.update(full_rmse=full["rmse"], full_mae=full["mae"], worst_batch_rmse=worst)
+        audit["steps"].append(dict(fraction=fraction, long_rmse=current_long, **metrics))
+        if (full["rmse"] < before["full_rmse"] and all(a <= b for a, b in zip(current_long, previous_long))
+                and metrics["rmse"] <= before["rmse"] + .1 and worst <= before["worst_batch_rmse"] + .25
+                and _auxiliary_is_safe(metrics, parent_metrics, task_id="C", max_regression=max_regression)):
+            metrics["nasa_score"] = nasa_asymmetric_score(validation.targets, pred)
+            audit.update(status="accepted", fraction=fraction, after=metrics)
+            return refined, pred, audit
+    return None, None, audit
 
 
 def _auxiliary_is_safe(
@@ -1291,6 +1334,17 @@ class CandidateTrainer:
                         trial["best_metrics"], trial["worst_batch_rmse"], parent_metrics, max_regression,
                     )
                     trial["output_calibration"] = audit
+                    if not _wall_expired(self.context):
+                        current = refined if refined is not None else epoch_best
+                        before = (audit["after"] if refined is not None else
+                                  dict(trial["best_metrics"], worst_batch_rmse=trial["worst_batch_rmse"]))
+                        repaired, repaired_predictions, repair_audit = _repair_c_hidden(
+                            current, train_x, train_y, validation, full_validation,
+                            before, parent_metrics, max_regression, self.context,
+                        )
+                        trial["residual_repair"] = repair_audit
+                        if repaired is not None:
+                            refined, predictions, audit = repaired, repaired_predictions, repair_audit
                     if refined is not None:
                         epoch_best = refined
                         metrics = dict(audit["after"])

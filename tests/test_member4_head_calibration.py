@@ -3,10 +3,34 @@ from types import SimpleNamespace
 import numpy as np
 
 from member4.head_calibration import output_adjustment
+from member4.hidden_calibration import hidden_adjustment
 
 
 def test_missing_life_band_skips_before_forward():
     assert output_adjustment(None, None, np.zeros(100)) is None
+    assert hidden_adjustment(None, None, np.zeros(100)) is None
+
+
+def test_hidden_adjustment_bounds_training_change_and_leaves_checkpoint_intact():
+    rng = np.random.default_rng(94)
+    x = rng.normal(size=(20000, 5))
+    y = rng.uniform(0, 400, len(x))
+    w1 = rng.normal(size=(5, 8)) * .3
+    w2 = rng.normal(size=(8, 1)) * .15
+    def forward(data):
+        h = np.tanh(data @ w1)
+        return h, h @ w2
+    model = SimpleNamespace(normalized=lambda data: data, forward=forward,
+                            params={"w2": w2.copy()},
+                            meta={"target_scale": 80., "target_mean": 145.})
+    delta = hidden_adjustment(model, x, y)
+    assert delta is not None and 0 < np.abs(delta).max() <= .12000001
+    used = x[np.random.default_rng(42).choice(len(x), 16384, replace=False)]
+    h, _ = forward(used)
+    gradient = 80. * (1 - h**2) * w2[:, 0]
+    change = ((used @ delta[:-1] + delta[-1]) * gradient).sum(axis=1)
+    assert np.sqrt(np.mean(change**2)) <= 3.000001
+    np.testing.assert_array_equal(w2, model.params["w2"])
 
 
 def test_head_step_respects_training_band_and_prediction_limits():
