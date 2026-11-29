@@ -24,11 +24,13 @@ def test_long_life_weights_require_underprediction_and_both_life_signals():
     initial = np.where(y <= 200., 1., .35)
     updated, residual = conditioning.long_life_training_weights(model, x, y, initial)
     assert residual > 0
-    np.testing.assert_array_equal(updated[:2], initial[:2])
+    assert updated[0] == initial[0]
+    assert initial[1] < updated[1] <= initial[1] + .25
     assert initial[2] < updated[3] < updated[2] <= .60
     unchanged, residual = conditioning.long_life_training_weights(model, x + 500., y, initial)
     assert residual < 0
-    np.testing.assert_array_equal(unchanged, initial)
+    assert unchanged[1] == initial[1] + .25
+    np.testing.assert_array_equal(unchanged[[0, 2, 3]], initial[[0, 2, 3]])
 
 
 @pytest.mark.parametrize("action", ["adaptive_update", "finetune"])

@@ -96,8 +96,9 @@ POLICIES = {
         "weighting": "none",
         "guidance": (
             "首轮沿用官方父检查点；RUL超过200的行初始权重为0.35。第9个epoch前"
-            "用训练行核对高预测区的低估幅度，只对该区真实长寿命样本增加最多0.25权重。"
-            "按照训练数据的6个工况标准化传感器，学习率0.003，最多14个epoch。"
+            "用训练行核对高预测区的残差，对真实长寿命行和明显高估的末期行分别补权，"
+            "每行最多增加0.25。此后学习率降至0.001。"
+            "按照训练数据的6个工况标准化传感器，初始学习率0.003，最多14个epoch。"
             "逐epoch兼顾末期与全周期RMSE，门控同时检查末期改善和全周期非退化。"
             "正常轮新增不足5%时按训练节奏最多做1候选1epoch。"
         ),
@@ -300,6 +301,7 @@ def candidate_plans(
                 "condition_clusters": 6,
                 "condition_sensor_clip": 2.5,
                 "weighting": "c_lifecycle",
+                "correction_learning_rate": 0.001,
                 "swa": True,
                 "swa_window": 5,
             },

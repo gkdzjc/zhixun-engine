@@ -204,7 +204,7 @@ def gas_sensor_model_inputs(model, features: np.ndarray) -> np.ndarray:
 
 
 def long_life_training_weights(model, inputs, targets, original):
-    """Correct long-life underweighting only where the trained MLP predicts high RUL.
+    """Balance missed long-life rows and false high predictions on training data.
 
     Inputs already use the checkpoint's per-condition normalization. Pool
     training residuals across settings to stabilize the estimate in rare regimes.
@@ -213,8 +213,12 @@ def long_life_training_weights(model, inputs, targets, original):
     high_prediction = np.clip((prediction - 150.0) / 40.0, 0.0, 1.0)
     underprediction = float(np.sum(high_prediction * (targets - prediction)) / (high_prediction.sum() + 64.0))
     strength = np.clip(underprediction / 40.0, 0.0, 1.0)
-    extra = 0.25 * strength * high_prediction * (targets > 200)
-    return original + extra, underprediction
+    long_life = strength * (targets > 200)
+    # Give extra weight to late-life rows only when the same prediction
+    # region overestimates them by more than 25 cycles.
+    overestimate = np.clip((prediction - targets - 25.0) / 75.0, 0.0, 1.0)
+    false_high = overestimate * (targets <= 200)
+    return original + 0.25 * high_prediction * (long_life + false_high), underprediction
 
 
 def predict(model, features: np.ndarray) -> np.ndarray:

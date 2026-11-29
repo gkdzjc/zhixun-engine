@@ -1030,6 +1030,9 @@ class CandidateTrainer:
                             model, train_x, train_y, sample_weight
                         )
                         trial["training_high_rul_residual"] = residual
+                        if "correction_learning_rate" in plan:
+                            model.meta["learning_rate"] = plan["correction_learning_rate"]
+                            trial["correction_learning_rate"] = model.meta["learning_rate"]
                     losses = model.fit(
                         train_x,
                         train_y,
