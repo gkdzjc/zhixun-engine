@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from member4 import conditioning
+from member4.head_calibration import output_adjustment
 from member4.policy import POLICIES, candidate_plans, policy_hints
 from member4.replay import load_buffer, update_buffer
 from member4.strategy import (
@@ -218,6 +219,34 @@ def _worst_batch_rmse(targets, predictions, batch_size: int = WORST_BATCH_SIZE):
         error = pred[start : start + batch_size] - target[start : start + batch_size]
         worst = max(worst, float(np.sqrt(np.mean(error * error))))
     return worst
+
+
+def _calibrate_c_head(model, train_x, train_y, validation, full_validation,
+                      previous, previous_worst, parent_metrics, max_regression):
+    try:
+        delta = output_adjustment(model, train_x, train_y)
+    except np.linalg.LinAlgError:
+        return None, None, {"status": "singular_fit"}
+    if delta is None:
+        return None, None, {"status": "insufficient_support_or_step"}
+    refined = deepcopy(model)
+    refined.params["w2"][:, 0] += delta[:-1]
+    refined.params["b2"][0] += delta[-1]
+    refined.validate()
+    pred = conditioning.predict(refined, validation.features)
+    metrics = _metric_scores("regression", validation.targets, pred, ())
+    metrics["nasa_score"] = nasa_asymmetric_score(validation.targets, pred)
+    full = _validation_metrics(refined, full_validation)
+    metrics.update(full_rmse=full["rmse"], full_mae=full["mae"])
+    worst = _worst_batch_rmse(validation.targets, pred)
+    accept = (metrics["full_rmse"] < previous["full_rmse"]
+              and metrics["rmse"] <= previous["rmse"] + 0.1
+              and worst <= previous_worst
+              and _auxiliary_is_safe(metrics, parent_metrics, task_id="C", max_regression=max_regression))
+    audit = {"status": "accepted" if accept else "kept_epoch_checkpoint",
+             "before": dict(previous, worst_batch_rmse=previous_worst),
+             "after": dict(metrics, worst_batch_rmse=worst)}
+    return (refined, pred, audit) if accept else (None, None, audit)
 
 
 def _better(value: float, current: float | None, direction: str) -> bool:
@@ -1253,6 +1282,36 @@ class CandidateTrainer:
                             trial["degraded_delta"] = swa_group["degraded_delta"]
                             trial["group_count"] = swa_group["group_count"]
                         trial["swa"]["selected"] = True
+                if (plan["name"] == "condition-full-lifecycle" and metric_name == "rmse"
+                        and getattr(self.context, "round_index", None) == 1
+                        and epoch_best_safe and trial["epochs_run"] >= 9
+                        and not _wall_expired(self.context)):
+                    refined, predictions, audit = _calibrate_c_head(
+                        epoch_best, train_x, train_y, validation, full_validation,
+                        trial["best_metrics"], trial["worst_batch_rmse"], parent_metrics, max_regression,
+                    )
+                    trial["output_calibration"] = audit
+                    if refined is not None:
+                        epoch_best = refined
+                        metrics = dict(audit["after"])
+                        worst = metrics.pop("worst_batch_rmse")
+                        epoch_best_metric = metrics["rmse"]
+                        epoch_best_selection = _selection_score(
+                            "C", parent_score - epoch_best_metric, parent_full_metrics,
+                            metrics, None, 0, parent_worst_batch, worst,
+                        )
+                        trial.update(best_metrics=metrics, worst_batch_rmse=worst,
+                                     worst_batch_delta=parent_worst_batch - worst,
+                                     selection_score=epoch_best_selection)
+                        groups = _group_deltas(refined, parent_model, validation, metric_name, direction,
+                                               predictions, parent_predictions)
+                        if groups:
+                            trial.update(worst_group=groups["worst_group"],
+                                         worst_group_score=groups["worst_score"],
+                                         worst_group_delta=groups["worst_delta"],
+                                         degraded_group=groups["degraded_group"],
+                                         degraded_delta=groups["degraded_delta"],
+                                         group_count=groups["group_count"])
             except BudgetExceeded:
                 raise
             except Exception as exc:
