@@ -17,6 +17,20 @@ from zhixun_harness.official import OfficialPredictor, import_baselines
 from zhixun_harness.hashing import file_sha256
 
 
+def test_long_life_weights_require_underprediction_and_both_life_signals():
+    model = SimpleNamespace(predict=lambda inputs: inputs[:, 0])
+    x = np.array([[140.], [190.], [200.], [170.]])
+    y = np.array([300., 100., 360., 330.])
+    initial = np.where(y <= 200., 1., .35)
+    updated, residual = conditioning.long_life_training_weights(model, x, y, initial)
+    assert residual > 0
+    np.testing.assert_array_equal(updated[:2], initial[:2])
+    assert initial[2] < updated[3] < updated[2] <= .60
+    unchanged, residual = conditioning.long_life_training_weights(model, x + 500., y, initial)
+    assert residual < 0
+    np.testing.assert_array_equal(unchanged, initial)
+
+
 @pytest.mark.parametrize("action", ["adaptive_update", "finetune"])
 def test_continuation_uses_the_bearing_parents_input_space(action, tmp_path, monkeypatch):
     model, bundle, active, ctx, _ = load_case("B", "cpu-b-rul-20261110-v1")

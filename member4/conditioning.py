@@ -203,6 +203,20 @@ def gas_sensor_model_inputs(model, features: np.ndarray) -> np.ndarray:
     )
 
 
+def long_life_training_weights(model, inputs, targets, original):
+    """Correct long-life underweighting only where the trained MLP predicts high RUL.
+
+    Inputs already use the checkpoint's per-condition normalization. Pool
+    training residuals across settings to stabilize the estimate in rare regimes.
+    """
+    prediction = model.predict(inputs)
+    high_prediction = np.clip((prediction - 150.0) / 40.0, 0.0, 1.0)
+    underprediction = float(np.sum(high_prediction * (targets - prediction)) / (high_prediction.sum() + 64.0))
+    strength = np.clip(underprediction / 40.0, 0.0, 1.0)
+    extra = 0.25 * strength * high_prediction * (targets > 200)
+    return original + extra, underprediction
+
+
 def predict(model, features: np.ndarray) -> np.ndarray:
     """Predict from raw public features while honoring checkpoint metadata."""
 
