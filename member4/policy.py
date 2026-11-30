@@ -168,8 +168,10 @@ def candidate_plans(
     new_fraction = min(1.0, max(0.0, float(new_fraction)))
     if key == "A":
         plans = [
-            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs)},
-            {"name": "full-selected", "action": "retrain_full", "max_epochs": min(20, max_epochs)},
+            {"name": "full-short", "action": "retrain_full", "max_epochs": min(1, max_epochs),
+             "augment": "sensor_gain"},
+            {"name": "full-selected", "action": "retrain_full", "max_epochs": min(20, max_epochs),
+             "augment": "sensor_gain"},
             {
                 "name": "full-balanced",
                 "action": "retrain_full",
