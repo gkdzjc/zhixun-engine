@@ -175,6 +175,21 @@ def _vector_layout(inputs, keys):
     return layout if paths == keys else ()
 
 
+def vector_values(inputs, layout, *, array_types=(list, tuple)):
+    """Read finite numeric vectors only when the entire verified layout matches."""
+    if not layout or not isinstance(inputs, dict) or len(inputs) != len(layout):
+        return None
+    values = []
+    for name, size in layout:
+        column = inputs.get(name)
+        if not isinstance(column, array_types) or len(column) != size:
+            return None
+        values.extend(column)
+    if all(type(v) in (float, int) and math.isfinite(v) for v in values):
+        return values
+    return None
+
+
 def _forbidden(profile: StageProfile) -> set[str]:
     return {normalise_key(item) for item in (*DEFAULT_FORBIDDEN, *profile.forbidden_input_fields)}
 
@@ -259,18 +274,11 @@ def normalize_stage(raw: Mapping[str, bytes], profile: StageProfile | None = Non
         # once per distinct key layout: the check depends only on the key names.
         # On the platform's C projection (136k rows) ingestion was ~2/3 of a round.
         inputs = row.get("inputs")
-        if vectors and isinstance(inputs, dict) and len(inputs) == len(vectors):
-            values = []
-            for name, size in vectors:
-                column = inputs.get(name)
-                if not isinstance(column, (list, tuple)) or len(column) != size:
-                    break
-                values.extend(column)
-            else:
-                if all(type(v) in (float, int) and math.isfinite(v) for v in values):
-                    features.append(values)
-                    ids.append(sample_id)
-                    continue
+        values = vector_values(inputs, vectors)
+        if values is not None:
+            features.append(values)
+            ids.append(sample_id)
+            continue
         flat = flatten_inputs(inputs, number)
         layout = (tuple(inputs) if isinstance(inputs, dict) else (), tuple(flat))
         if layout not in checked_layouts:

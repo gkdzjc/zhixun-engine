@@ -291,6 +291,10 @@ def test_gas_block_checkpoint_predicts_through_official_predictor(monkeypatch):
             inputs={"features": raw[0].tolist()},
         )
         actual = OfficialPredictor().predict(sample, root)
+        from zhixun_harness.errors import EvaluationError
+        wrong_field = SimpleNamespace(task="classification", inputs={"other": raw[0].tolist()})
+        with pytest.raises(EvaluationError, match="schema"):
+            OfficialPredictor().predict(wrong_field, root)
 
     assert [item["label"] for item in actual] == list(loaded.meta["classes"])
     assert np.allclose(
@@ -298,3 +302,28 @@ def test_gas_block_checkpoint_predicts_through_official_predictor(monkeypatch):
         expected,
         atol=1e-12,
     )
+
+
+def test_prediction_vectors_keep_checkpoint_order_and_validate_each_row():
+    from zhixun_harness.errors import EvaluationError
+    from zhixun_harness.official import _prediction_values
+
+    package = import_baselines()
+    first = {"settings": [1.], "sensors": [2., 3.]}
+    paths, expected = package.data.flatten(first)
+    model = SimpleNamespace(meta={"paths": paths})
+    assert _prediction_values(package, model, first) == expected
+    assert _prediction_values(package, model, {"sensors": [4., 5.], "settings": [6.]}) == [4., 5., 6.]
+    for invalid in ({"settings": [1., 2.], "sensors": [3.]},
+                    {"settings": [1.], "unexpected": [2., 3.]},
+                    {"settings": [1.], "sensors": [True, 3.]},
+                    {"settings": [1.], "sensors": [float("inf"), 3.]}):
+        with pytest.raises((ValueError, EvaluationError)):
+            _prediction_values(package, model, invalid)
+
+    nested = {"features": [{"a": 1.}]}
+    paths, expected = package.data.flatten(nested)
+    model = SimpleNamespace(meta={"paths": paths})
+    assert _prediction_values(package, model, nested) == expected
+    with pytest.raises(EvaluationError, match="schema"):
+        _prediction_values(package, model, {"features": [1.]})
