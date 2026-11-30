@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 
-CONSENSUS_STEP_SCALE = 2.0
+CONSENSUS_STEP_SCALE = 1.5
 
 
 def restrict_lifecycle_step(parent, model, train_x, train_y):
